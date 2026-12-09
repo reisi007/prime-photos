@@ -1461,6 +1461,73 @@ Auto-Merge-Workflows (`.github/workflows/dependabot-metadata.yml`,
   Build-Provenance-Nachweis; Ad-hoc-Signatur und fehlende Notarisierung bleiben wie in
   §4–§6 dokumentiert.
 
+**Release v0.4.0 (veröffentlicht):**
+
+- **Freigabe, Tag und Release:** Die ausdrückliche Benutzerfreigabe („Freigabe ist da") erfolgte
+  am `2026-12-09` nach Abschluss der UI-Verifikation, des lokalen Builds und der Installation.
+  Der annotierte Tag `v0.4.0` (Tag-Objekt `05662f8`) zeigt auf den Commit `3d69324`
+  („docs(agents): publish the ad-hoc macOS bundle manually before the release"). Der
+  GitHub-Release [v0.4.0](https://github.com/reisi007/prime-photos/releases/tag/v0.4.0)
+  wurde am `2026-12-09T23:07:16Z` veröffentlicht, **nicht** als Draft und **nicht** als
+  Pre-Release. Zuerst wurde der Draft-Release am Tag-Commit angelegt und das lokal ad-hoc
+  signierte DMG **vor** der Veröffentlichung manuell hochgeladen (neue AGENTS-Regel); danach
+  erfolgte der Tag-Push, auf den der Release-Workflow die restlichen Assets ergänzte und den
+  Release veröffentlichte. Die Release-Notes nennen den UI-Fix und die Dependabot-Updates
+  (PRs #75–#86).
+- **Inhalt v0.4.0:** Minor-Release aus Issue #90: einheitlicher 8-pt-Rhythmus (`S2`) in der
+  Datensicherungs-Live-Ansicht. Leere Platzhalter (Login-Panel, Store-Warnung, Status,
+  One-Time-Backupzeile) werden nicht mehr als Flex-Kinder gemountet; die Drop-Zone wanderte
+  von y 165 auf y 117; die Sektionsabstände betragen 8/8/8/8 pt, die inneren Kartenabstände
+  bleiben 10/4/8 pt. Vier neue Geometrie-/State-Regressionstests. Commits: `cdf4b59` (Fix),
+  `c15497e` (Version 0.4.0 / Build 15) und `3d69324` (AGENTS-Regel zum manuellen
+  macOS-Upload).
+- **Release-CI:** Die Pushes auf `main` waren mit `48424155695` (CI) und `48424155682`
+  (Agent gates) grün auf `3d69324`. Der Release-Run
+  [`48425114784`](https://github.com/reisi007/prime-photos/actions/runs/48425114784)
+  schloss `Build windows-x64`, `Build linux-x64` und `Publish GitHub Release` erfolgreich ab.
+  Windows-SignPath und Linux-GPG-Signatur waren nicht konfiguriert und wurden übersprungen;
+  die Node-20-Deprecation-Warnung besteht weiterhin.
+- **Assets** (Bytes laut GitHub-API):
+
+  | Asset | Bytes |
+  |---|---:|
+  | `Prime-Photos-linux-x64.deb` | 17.696.636 |
+  | `Prime-Photos-linux-x64.tar.gz` | 23.636.693 |
+  | `Prime-Photos-macos-arm64.dmg` | 19.603.793 |
+  | `Prime-Photos-windows-x64.zip` | 17.836.188 |
+
+  Die drei Nicht-macOS-Assets stammen aus dem Release-Workflow, das macOS-DMG wurde manuell
+  hochgeladen. Für das DMG sind lokaler und GitHub-SHA-256 identisch:
+  `94bd09d06177741a3e059e76f82bd024197adaf2c8dce1c467d2d3df6ce15037` (per
+  `gh release download` erneut geprüft).
+- **Bundle und DMG (lokal, §4):** Nach `touch build.rs` erzeugte
+  `VERSION=0.4.0 BUILD=15 ./packaging/make-app.sh` (ad-hoc `codesign --sign -`) das Bundle mit
+  `CFBundleShortVersionString 0.4.0`, `CFBundleVersion 15`,
+  `Identifier=de.reisinger.prime-photos` und `Signature=adhoc`. `codesign --verify --verbose=1`
+  meldete „valid on disk" und „satisfies its Designated Requirement". `hdiutil create …
+  -format UDZO` und `hdiutil verify` meldeten „checksum … is VALID". Der eingebettete
+  Commit-Stempel `3d69324` ist nachweisbar.
+- **Release-CLI-Smoke:** Im installierten Release-Binary endeten `--rune-login-fixture`,
+  `--rune-backup-fixture` und `--rune-backup-live-fixture` jeweils mit Exit 2; das Binary
+  enthält keinen `rune-backup-live-fixture`-String (Debug-Fixtures nicht im Release).
+- **Tests und Gates:** `cargo test --locked` → **354** Unit- und **3** Iconset-Tests bestanden;
+  mit `--features rune-ui-spike` **397** Unit- und **3** Iconset-Tests. `ratchet check` **8/8**.
+  Der UI-Fix `cdf4b59` wurde von einem unabhängigen Verifier über `origin/main...HEAD` mit
+  `APPROVED` ohne funktionale Regressionen freigegeben; die Release-Vorbereitung `c15497e`
+  und die AGENTS-Regel `3d69324` liegen im selben geprüften Bereich.
+- **UI-Verifikation:** 18 PNG- und 18 JSON-Fixture-Captures der echten Live-Ansicht
+  (hell/dunkel; 1400×900, 1000×700, 760×560) vor und nach dem Fix mit Sektionsabständen
+  8/8/8/8 pt. Zusätzlich ein Live-Screenshot des installierten Bundles mit der
+  Datensicherungsseite und den knappen Abständen. Die Live-Screenshots enthalten echte
+  Kontodaten und bleiben lokal (nicht im Repo oder Release).
+- **Lokal verifiziert:** Das Bundle wurde per `ditto` nach `/Applications/Prime Photos.app`
+  installiert, `codesign --verify` erneut grün, die App gestartet und die Ansicht geprüft.
+- **Grenzen:** Kein frischer Login mit echtem Konto; Windows und Linux wurden gebaut und
+  veröffentlicht, aber nicht zur Laufzeit geprüft; Barrierefreiheit nur headless ohne
+  Screenreader (Follow-ups #70/#69). Für das manuell hochgeladene DMG gibt es keinen
+  Build-Provenance-Nachweis; Ad-hoc-Signatur und fehlende Notarisierung bleiben wie in
+  §4–§6 dokumentiert.
+
 ---
 
 ## 10. Bekannte Einschränkung: Dependabot-Warnung `glib` (Linux-Backend)
