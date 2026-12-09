@@ -48,9 +48,9 @@ pub(in crate::rune_backup_live) fn backup_row(
     state: &LiveState,
     theme: tok::Theme,
     colors: crate::rune_theme::Palette,
-) -> El {
+) -> Option<El> {
     let Some(one_time) = state.one_time.as_ref() else {
-        return rune::el();
+        return None;
     };
     let (running, paused, done, total) = {
         let upload = state.upload.lock().unwrap();
@@ -97,7 +97,7 @@ pub(in crate::rune_backup_live) fn backup_row(
         theme.text_secondary
     };
     let progress = crate::upload::folder_progress_text(progress_status, done.min(total), total);
-    col()
+    let row = col()
         .key("one-time-backup-row")
         .w_full()
         .padding(12.0)
@@ -126,5 +126,6 @@ pub(in crate::rune_backup_live) fn backup_row(
                 .font(tok::type_::LABEL)
                 .color(theme.text_secondary)
                 .wrap(),
-        )
+        );
+    Some(row)
 }

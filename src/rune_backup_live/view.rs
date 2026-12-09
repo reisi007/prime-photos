@@ -89,17 +89,12 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
     let mut targets = col()
         .key("live-targets")
         .w_full()
-        .gap(10.0)
+        .gap(tok::space::S2)
         .child(section_heading(tr("Sicherungsziele"), theme));
     for (index, folder) in state.store.folders.iter().enumerate() {
         targets = targets.child(target_card(
-            state,
-            index,
-            folder,
-            theme,
-            colors.primary_fill,
-            colors.primary_foreground,
-            colors.alert_foreground,
+            state, index, folder, theme,
+            colors.primary_fill, colors.primary_foreground, colors.alert_foreground,
         ));
     }
     if state.store.folders.is_empty() {
@@ -109,24 +104,15 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
     let (done, total, current, queue, uploads_in_flight, pending_conflict, pending_remember, pending_idx, pending_path) = {
         let upload = state.upload.lock().unwrap();
         (
-            upload.done,
-            upload.total,
-            upload.current.clone(),
+            upload.done, upload.total, upload.current.clone(),
             upload.queue.iter()
                 .map(|item| (item.folder, item.name.clone(), item.state, item.size, item.bytes_sent))
                 .collect::<Vec<_>>(),
-            upload.uploads_in_flight,
-            upload.pending_conflict.clone(),
-            upload.conflict_remember,
-            upload.pending_conflict_idx,
-            upload.pending_conflict_path.clone(),
+            upload.uploads_in_flight, upload.pending_conflict.clone(), upload.conflict_remember,
+            upload.pending_conflict_idx, upload.pending_conflict_path.clone(),
         )
     };
-    let pause_label = if paused {
-        tr("Alle Vorgänge fortsetzen")
-    } else {
-        tr("Alle Vorgänge anhalten")
-    };
+    let pause_label = if paused { tr("Alle Vorgänge fortsetzen") } else { tr("Alle Vorgänge anhalten") };
     let progress = col()
         .key("upload-progress")
         .w_full()
@@ -161,14 +147,8 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
                 .key("upload-in-flight").role("status").live_region(LiveRegion::Polite).font(tok::type_::LABEL).color(theme.text_secondary)
         } else { el() })
         .child(if current.is_empty() {
-            text(tr("Keine Datei wird gerade übertragen."))
-                .font(tok::type_::LABEL)
-                .color(theme.text_secondary)
-        } else {
-            text(current)
-                .font(tok::type_::LABEL)
-                .color(theme.text_secondary)
-        })
+            text(tr("Keine Datei wird gerade übertragen.")).font(tok::type_::LABEL).color(theme.text_secondary)
+        } else { text(current).font(tok::type_::LABEL).color(theme.text_secondary) })
         .child(action_button(
             "pause-resume",
             pause_label.to_owned(),
@@ -186,7 +166,7 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
     let mut queue_column = col()
         .key("live-queue")
         .w_full()
-        .gap(6.0)
+        .gap(tok::space::S2)
         .child(section_heading(tr("Warteschlange"), theme));
     let order = queue_render_order(&queue.iter().map(|item| item.2).collect::<Vec<_>>());
     if queue.is_empty() {
@@ -251,19 +231,17 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
         }
     }
 
-    let auth_notice = if state.logged_in() {
-        el()
-    } else if state.has_pending_session() {
-        text(tr("Sitzung wird wiederhergestellt …"))
+    let auth_notice = (!state.logged_in()).then(|| {
+        let label = if state.has_pending_session() {
+            tr("Sitzung wird wiederhergestellt …")
+        } else {
+            tr("Nicht angemeldet – die Anmeldung startet erst nach deiner Auswahl.")
+        };
+        text(label)
             .key("login-session-status")
             .role("status")
             .color(theme.text_secondary)
-    } else {
-        text(tr("Nicht angemeldet – die Anmeldung startet erst nach deiner Auswahl."))
-            .key("login-session-status")
-            .role("status")
-            .color(theme.text_secondary)
-    };
+    });
     let login_button = if state.login.running {
         action_button(
             "cancel-login",
@@ -290,11 +268,20 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
             start_login,
         )
     };
-    let mut login_panel = col()
-        .key("login-status")
-        .w_full()
-        .gap(10.0)
-        .child(auth_notice);
+    let config_error = state.config_error.as_ref().map(|_| {
+        text(tr(
+            "Einstellungen konnten nicht geladen oder gespeichert werden.",
+        ))
+        .color(colors.alert_foreground)
+    });
+    let has_login_content = auth_notice.is_some()
+        || state.config_error.is_some()
+        || state.sign_in_available()
+        || (!state.login.running && !state.logged_in() && state.login.error.is_some());
+    let mut login_panel = col().key("login-status").w_full().gap(tok::space::S2);
+    if let Some(notice) = auth_notice {
+        login_panel = login_panel.child(notice);
+    }
     if !state.login.running && !state.logged_in() {
         if let Some(error) = state.login.error.as_ref() {
             login_panel = login_panel.child(
@@ -309,6 +296,10 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
     if state.sign_in_available() {
         login_panel = login_panel.child(marketplace_picker(state, theme, colors));
     }
+    if let Some(error) = config_error {
+        login_panel = login_panel.child(error);
+    }
+    let login_panel = has_login_content.then_some(login_panel);
     let remember_label = match (pending_idx, pending_path.as_deref()) {
         (Some(index), Some(path)) => backup::conflict_remember_label(&state.store, index, path),
         _ => tr("Nicht noch einmal fragen").to_owned(),
@@ -372,36 +363,41 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
                 }
             })
     } else {
+        let mut content = col()
+            .key("backup-content")
+            .w_full()
+            .gap(tok::space::S2)
+            .padding(20.0);
+        if let Some(panel) = login_panel {
+            let panel = if state.sign_in_available() {
+                panel.child(row().w_full().gap(10.0).center_y().child(login_button))
+            } else {
+                panel
+            };
+            content = content.child(panel);
+        }
+        if let Some(warning) = store_warning {
+            content = content.child(warning);
+        }
+        if let Some(status) = status {
+            content = content.child(status);
+        }
+        content = content.child(drop_zone(state, theme, colors));
+        if let Some(row) = backup_row(state, theme, colors) {
+            content = content.child(row);
+        }
+        content = content
+            .child(progress)
+            .child(targets)
+            .child(queue_column)
+            .child(col().grow(1.0));
         col()
             .key("backup-content-viewport")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec { stick_bottom: false })
-            .child(
-                col()
-                    .key("backup-content")
-                    .w_full()
-                    .gap(12.0)
-                    .padding(20.0)
-                    .child(
-                        login_panel
-                            .child(row().w_full().gap(10.0).center_y().child(login_button))
-                            .child(if state.config_error.is_some() {
-                                text(tr("Einstellungen konnten nicht geladen oder gespeichert werden.")).color(colors.alert_foreground)
-                            } else {
-                                el()
-                            }),
-                    )
-                    .child(store_warning.unwrap_or_else(|| el()))
-                    .child(status.unwrap_or_else(|| el()))
-                    .child(drop_zone(state, theme, colors))
-                    .child(backup_row(state, theme, colors))
-                    .child(progress)
-                    .child(targets)
-                    .child(queue_column)
-                    .child(col().grow(1.0)),
-            )
+            .child(content)
     };
     let mut root = row()
         .key("rune-backup-production")
