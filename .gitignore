@@ -1,3 +1,5 @@
 target/
 # Ausgabeordner von packaging/make-deb.sh (lokal und im Linux-Bein des Release-Workflows)
 release/
+# UI-Test-Screenshots aus der Headless-Tart-VM
+.vm-artifacts/
