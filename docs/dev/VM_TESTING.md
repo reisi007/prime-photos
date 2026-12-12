@@ -28,7 +28,7 @@ nicht in dieser VM ausführen; dafür wäre ein strengerer Netzwerkmodus nötig.
 ### VM klonen und starten
 
 ```bash
-tart clone ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a primephotos-vm --concurrency 1
+tart clone ghcr.io/cirruslabs/macos-tahoe-base@sha256:f747a1980f560701c3f91ea5559371df4d12d2ff78a4b0bf34ba2d48135bb51a macos-ui-test --concurrency 1
 ```
 
 Tart 2.43.0 nennt `4` als Standard-Netzwerkkonkurrenz für den OCI-Pull.
@@ -43,16 +43,16 @@ diesen getesteten Digest hier aktualisieren.
 Zuerst den Host-Schlüssel erstellen; der private Schlüssel bleibt auf dem Host:
 
 ```bash
-ssh-keygen -t ed25519 -f ~/.ssh/primephotos_vm_ed25519 -C primephotos-vm
+ssh-keygen -t ed25519 -f ~/.ssh/macos_ui_test_ed25519 -C macos-ui-test
 ```
 
 Vor der Key-Hinterlegung die frisch geklonte VM einmal headless starten und ihre
 IP ermitteln:
 
 ```bash
-nohup tart run --no-graphics primephotos-vm > ~/.primephotos-vm.log 2>&1 < /dev/null &
-VM_IP="$(tart ip primephotos-vm)"
-cat ~/.ssh/primephotos_vm_ed25519.pub
+nohup tart run --no-graphics macos-ui-test > ~/.macos-ui-test.log 2>&1 < /dev/null &
+VM_IP="$(tart ip macos-ui-test)"
+cat ~/.ssh/macos_ui_test_ed25519.pub
 ```
 
 `tart ip` kann während des Bootens zunächst leer sein; erneut auflösen, bis eine
@@ -70,7 +70,7 @@ Public Key aus der vorherigen `cat`-Ausgabe in die markierte Stelle einfügen:
 mkdir -p ~/.ssh
 chmod 700 ~/.ssh
 cat >> ~/.ssh/authorized_keys <<'KEY'
-<eine Zeile aus primephotos_vm_ed25519.pub hier einfügen>
+<eine Zeile aus macos_ui_test_ed25519.pub hier einfügen>
 KEY
 chmod 600 ~/.ssh/authorized_keys
 ```
@@ -79,8 +79,8 @@ Nach `exit` den Schlüsselzugang im Batch-Modus prüfen. Erst danach die
 Schlüssel-Authentifizierung für weitere Befehle verwenden:
 
 ```bash
-chmod 600 ~/.ssh/primephotos_vm_ed25519
-ssh -i ~/.ssh/primephotos_vm_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
+chmod 600 ~/.ssh/macos_ui_test_ed25519
+ssh -i ~/.ssh/macos_ui_test_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
   "admin@$VM_IP" true
 ./scripts/vm-test.sh status
 ```
@@ -101,10 +101,10 @@ Der Helper muss mit gleichbleibendem Pfad in der VM liegen, damit TCC die
 Berechtigungen diesem ausführbaren Programm zuordnet. Nach dem SSH-Setup:
 
 ```bash
-VM_IP="$(tart ip primephotos-vm)"
-scp -i ~/.ssh/primephotos_vm_ed25519 scripts/vm-testing/ax-helper.swift \
+VM_IP="$(tart ip macos-ui-test)"
+scp -i ~/.ssh/macos_ui_test_ed25519 scripts/vm-testing/ax-helper.swift \
   "admin@$VM_IP:/tmp/ax-helper.swift"
-ssh -i ~/.ssh/primephotos_vm_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
+ssh -i ~/.ssh/macos_ui_test_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
   "admin@$VM_IP" \
   'swiftc /tmp/ax-helper.swift -o "$HOME/ax-helper" && chmod 755 "$HOME/ax-helper"'
 ```
@@ -150,8 +150,8 @@ in Konfiguration oder Skript. Beispiele:
 - `check` gibt die TCC-Prüfung des Helpers aus; `down` stoppt die VM sauber.
 
 Umgebungsvariablen überschreiben die Standardwerte:
-`VM_NAME` (`primephotos-vm`), `VM_SSH_KEY`
-(`~/.ssh/primephotos_vm_ed25519`), `VM_USER` (`admin`),
+`VM_NAME` (`macos-ui-test`), `VM_SSH_KEY`
+(`~/.ssh/macos_ui_test_ed25519`), `VM_USER` (`admin`),
 `VM_BUNDLE_ID` (`de.reisinger.prime-photos`), `VM_APP_NAME` (`Prime Photos`),
 `VM_TIMEOUT_SECONDS` (180), `VM_START_TIMEOUT_SECONDS` (30) und
 `VM_SSH_CONNECT_TIMEOUT_SECONDS` (5). `VM_APP_NAME` ist auf die Zeichen
@@ -194,8 +194,8 @@ freigeben, nicht `sshd-session`.
 
 - **`tart ip` liefert nichts:** `tart list` prüfen. Bei `running` kann der Gast
   noch booten; `vm-test.sh up` wartet erneut auf IP und SSH. Startfehler stehen
-  in `~/.primephotos-vm.log`.
-- **SSH nicht erreichbar:** IP frisch mit `tart ip primephotos-vm` ermitteln,
+  in `~/.macos-ui-test.log`.
+- **SSH nicht erreichbar:** IP frisch mit `tart ip macos-ui-test` ermitteln,
   Key-Pfad und Dateimodus prüfen und sicherstellen, dass der öffentliche Key
   in der VM für `admin` installiert ist. Das Skript nutzt absichtlich keinen
   Passwort- oder Netzwerk-Port-Probe-Fallback.

@@ -6,8 +6,8 @@ die() {
   exit 1
 }
 
-VM_NAME="${VM_NAME:-primephotos-vm}"
-VM_SSH_KEY="${VM_SSH_KEY:-$HOME/.ssh/primephotos_vm_ed25519}"
+VM_NAME="${VM_NAME:-macos-ui-test}"
+VM_SSH_KEY="${VM_SSH_KEY:-$HOME/.ssh/macos_ui_test_ed25519}"
 VM_USER="${VM_USER:-admin}"
 VM_BUNDLE_ID="${VM_BUNDLE_ID:-de.reisinger.prime-photos}"
 VM_APP_NAME="${VM_APP_NAME:-Prime Photos}"
@@ -19,7 +19,7 @@ VM_START_TIMEOUT_SECONDS="${VM_START_TIMEOUT_SECONDS:-30}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VM_LOG="$HOME/.primephotos-vm.log"
+VM_LOG="$HOME/.macos-ui-test.log"
 APP_BUNDLE="$REPO_ROOT/target/dist/Prime Photos.app"
 SSH_CONNECT_TIMEOUT_SECONDS="${VM_SSH_CONNECT_TIMEOUT_SECONDS:-5}"
 SSH_OPTIONS=(
@@ -487,7 +487,7 @@ command_screenshot() {
 
   local ip remote_path local_path local_dir size
   ip="$(require_vm_ssh)"
-  remote_path="/tmp/prime-photos-vm-screenshot-$$-$(date '+%s').png"
+  remote_path="/tmp/macos-ui-test-screenshot-$$-$(date '+%s').png"
   if [[ "$output" == /* ]]; then
     local_path="$output"
   else
