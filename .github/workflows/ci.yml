@@ -87,15 +87,24 @@ jobs:
       # als Fehler statt zu skippen. PRIME_UPDATE_GOLDENS/PRIME_ALLOW_ANY_RENDERER
       # sind im Step-env auf "0" gepinnt (Step-env schlägt eine $GITHUB_ENV-
       # Vergiftung durch frühere Steps); der Test verweigert Update+Require
-      # zusätzlich selbst.
+      # zusätzlich selbst. Der Lavapipe-ICD-Dateiname wird zur Laufzeit gesucht
+      # statt gepinnt, weil Runner-Mesa-Versionen ihn umbenennen (Debian:
+      # lvp_icd.x86_64.json; auf Ubuntu 26.04 existiert der Name nicht).
       - name: cargo test --locked --features rune-ui-spike --test golden
         env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           PRIME_REQUIRE_RENDERER: "1"
           PRIME_UPDATE_GOLDENS: "0"
           PRIME_ALLOW_ANY_RENDERER: "0"
         run: |
           sudo locale-gen de_DE.UTF-8
+          ls -la /usr/share/vulkan/icd.d/
+          icd_candidates=(/usr/share/vulkan/icd.d/*lvp*.json)
+          if [[ ${#icd_candidates[@]} -ne 1 || ! -e ${icd_candidates[0]} ]]; then
+            echo "::error::Expected exactly one Lavapipe ICD (*lvp*.json) in /usr/share/vulkan/icd.d/, found ${#icd_candidates[@]} candidate(s): ${icd_candidates[*]}"
+            exit 1
+          fi
+          export VK_ICD_FILENAMES=${icd_candidates[0]}
+          echo "Using Lavapipe ICD: $VK_ICD_FILENAMES"
           cargo test --locked --features rune-ui-spike --test golden
 
       - name: Upload golden actual renders on failure
