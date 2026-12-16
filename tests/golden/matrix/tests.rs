@@ -1,4 +1,4 @@
-use super::{parse_matrix_array, parse_matrix_scalar, validate_matrix_fragment};
+use super::{parse_matrix_array, parse_matrix_scalar, trim_shell_hspace, validate_matrix_fragment};
 use std::path::Path;
 use tear_pbt::prelude::*;
 
@@ -36,6 +36,17 @@ fn assert_invalid_fragment(content: &str) {
     assert!(!failures.is_empty() && failures[0].contains(MATRIX_PATH));
 }
 
+fn assert_invalid_fragment_for(content: &str, var: &str) {
+    let mut failures = Vec::new();
+    assert!(!validate_matrix_fragment(
+        content,
+        Path::new(MATRIX_PATH),
+        &mut failures
+    ));
+    assert!(failures[0].contains(MATRIX_PATH));
+    assert!(failures[0].contains(var));
+}
+
 #[test]
 fn parse_matrix_array_rejects_duplicate_definitions() {
     assert_array_error("UI_SCENES=(alpha)\nUI_SCENES=(beta)\n", DUPLICATE);
@@ -58,6 +69,37 @@ fn parse_matrix_array_rejects_indented_assignments() {
         "\tUI_SCENES=empty\n",
     ] {
         assert_array_error(content, "column 0");
+    }
+}
+
+#[test]
+fn matrix_rejects_crlf_and_unicode_array_whitespace() {
+    assert_invalid_fragment_for("UI_SCENES=(alpha beta)\r\n", "UI_SCENES");
+    assert_invalid_fragment_for("UI_SCENES=(alpha\u{00a0}beta)\n", "UI_SCENES");
+    assert_invalid_fragment_for("UI_SCENES=(alpha)\u{00a0}\n", "UI_SCENES");
+    assert_invalid_fragment("\t\r\n");
+
+    assert_array_error("UI_SCENES=(alpha beta)\r\n", "trailing text");
+    assert_array_error("UI_SCENES=(alpha\u{00a0}beta)\n", "invalid token");
+    assert_array_error("UI_SCENES=(alpha)\u{00a0}\n", "trailing text");
+}
+
+#[test]
+fn parse_matrix_array_accepts_ascii_space_and_tab_separators() {
+    for separator in [' ', '\t'] {
+        let content = format!("UI_SCENES=(alpha{separator}beta)\n");
+        let mut failures = Vec::new();
+
+        assert_eq!(
+            parse_matrix_array(&content, "UI_SCENES", Path::new(MATRIX_PATH), &mut failures),
+            Some(vec!["alpha".to_owned(), "beta".to_owned()])
+        );
+        assert!(validate_matrix_fragment(
+            &content,
+            Path::new(MATRIX_PATH),
+            &mut failures
+        ));
+        assert!(failures.is_empty());
     }
 }
 
@@ -109,6 +151,27 @@ fn parse_matrix_parsers_accept_single_active_definition() {
     ));
 }
 
+#[test]
+fn backslash_ended_comments_do_not_hide_following_assignments() {
+    for content in [
+        "# harmless \\\nUI_SCENES=(alpha beta)\n",
+        "# harmless \\\r\nUI_SCENES=(alpha beta)\n",
+    ] {
+        let mut failures = Vec::new();
+
+        assert!(validate_matrix_fragment(
+            content,
+            Path::new(MATRIX_PATH),
+            &mut failures
+        ));
+        assert_eq!(
+            parse_matrix_array(content, "UI_SCENES", Path::new(MATRIX_PATH), &mut failures),
+            Some(vec!["alpha".to_owned(), "beta".to_owned()])
+        );
+        assert!(failures.is_empty());
+    }
+}
+
 #[tear_pbt::test(runs = 100)]
 fn scene_array_suffix_is_only_accepted_when_whitespace() {
     property(gens::ascii_printable().max_len(16), |_cx, suffix| {
@@ -116,7 +179,22 @@ fn scene_array_suffix_is_only_accepted_when_whitespace() {
         let mut failures = Vec::new();
         let accepted = validate_matrix_fragment(&content, Path::new(MATRIX_PATH), &mut failures);
 
-        prop_assert_eq!(accepted, suffix.trim().is_empty());
+        prop_assert_eq!(accepted, trim_shell_hspace(&suffix).is_empty());
     })
+    .check();
+}
+
+#[tear_pbt::test(runs = 100)]
+fn scene_array_separator_matches_shell_whitespace() {
+    property(gens::char(), |_cx, separator| {
+        let content = format!("UI_SCENES=(alpha{separator}beta)\n");
+        let mut failures = Vec::new();
+        let accepted = validate_matrix_fragment(&content, Path::new(MATRIX_PATH), &mut failures);
+
+        prop_assert_eq!(accepted, matches!(separator, ' ' | '\t'));
+    })
+    .example('\u{00a0}')
+    .example(' ')
+    .example('\t')
     .check();
 }

@@ -49,6 +49,20 @@ const MATRIX_VARS: [(&str, bool); 5] = [
     ("UI_BASE_SIZE", false),
 ];
 
+fn is_shell_hspace(character: char) -> bool {
+    matches!(character, ' ' | '\t')
+}
+
+fn trim_shell_hspace(value: &str) -> &str {
+    value.trim_matches(is_shell_hspace)
+}
+
+fn split_shell_tokens(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(is_shell_hspace)
+        .filter(|token| !token.is_empty())
+}
+
 fn safe_matrix_value(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -59,9 +73,9 @@ fn safe_matrix_value(value: &str) -> bool {
 /// Keep the sourced file declarative: only bare, column-zero assignments are
 /// accepted, so Bash cannot execute syntax the Rust parser would overlook.
 fn validate_matrix_fragment(content: &str, path: &Path, failures: &mut Vec<String>) -> bool {
-    for (index, line) in content.lines().enumerate() {
-        let candidate = line.trim_start_matches([' ', '\t']);
-        if candidate.trim().is_empty() || candidate.starts_with('#') {
+    for (index, line) in content.split_terminator('\n').enumerate() {
+        let candidate = line.trim_start_matches(is_shell_hspace);
+        if trim_shell_hspace(candidate).is_empty() || candidate.starts_with('#') {
             continue;
         }
         let Some((var, array, value)) = MATRIX_VARS.iter().find_map(|&(var, array)| {
@@ -87,8 +101,8 @@ fn validate_matrix_fragment(content: &str, path: &Path, failures: &mut Vec<Strin
         let assignment_is_valid = if array {
             value.strip_prefix('(').is_some_and(|body| {
                 body.split_once(')').is_some_and(|(tokens, trailing)| {
-                    let mut tokens = tokens.split_whitespace();
-                    trailing.trim().is_empty()
+                    let mut tokens = split_shell_tokens(tokens);
+                    trim_shell_hspace(trailing).is_empty()
                         && tokens.next().is_some_and(safe_matrix_value)
                         && tokens.all(safe_matrix_value)
                 })
@@ -131,8 +145,11 @@ fn unique_matrix_line<'a>(
 ) -> Option<&'a str> {
     let prefix = format!("{var}=");
     let mut definition = None;
-    for line in content.lines() {
-        if !line.trim_start_matches([' ', '\t']).starts_with(&prefix) {
+    for line in content.split_terminator('\n') {
+        if !line
+            .trim_start_matches(is_shell_hspace)
+            .starts_with(&prefix)
+        {
             continue;
         }
         if !line.starts_with(&prefix) {
@@ -196,20 +213,19 @@ fn parse_matrix_array(
         ));
         return None;
     }
-    if !line[close + 1..].trim().is_empty() {
+    if !trim_shell_hspace(&line[close + 1..]).is_empty() {
         failures.push(format!(
             "{}: malformed {var} definition `{line}` (unexpected trailing text after `)`)",
             path.display()
         ));
         return None;
     }
-    let tokens: Vec<String> = line[open + 1..close]
-        .split_whitespace()
+    let tokens: Vec<String> = split_shell_tokens(&line[open + 1..close])
         .map(|token| strip_surrounding_quotes(token).to_owned())
         .collect();
-    if tokens.is_empty() {
+    if tokens.is_empty() || tokens.iter().any(|token| !safe_matrix_value(token)) {
         failures.push(format!(
-            "{}: malformed {var} definition `{line}` (empty token list)",
+            "{}: malformed {var} definition `{line}` (empty or invalid token list)",
             path.display()
         ));
         return None;
@@ -230,7 +246,7 @@ fn parse_matrix_scalar(
     let Some(line) = unique_matrix_line(content, var, &expected, path, failures) else {
         return None;
     };
-    let raw_value = line[prefix.len()..].trim();
+    let raw_value = trim_shell_hspace(&line[prefix.len()..]);
     if raw_value.starts_with('(') {
         failures.push(format!(
             "{}: malformed {var} definition `{line}` (expected scalar `{expected}`, not array form)",
@@ -239,9 +255,9 @@ fn parse_matrix_scalar(
         return None;
     }
     let value = strip_surrounding_quotes(raw_value);
-    if value.is_empty() {
+    if !safe_matrix_value(value) {
         failures.push(format!(
-            "{}: malformed {var} definition `{line}` (empty value)",
+            "{}: malformed {var} definition `{line}` (empty or invalid value)",
             path.display()
         ));
         return None;
