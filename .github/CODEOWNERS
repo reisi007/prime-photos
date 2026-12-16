@@ -9,3 +9,4 @@ tests/golden/matrix.rs @reisi007
 tests/golden/*.png @reisi007
 scripts/capture-rune-ui-review.sh @reisi007
 scripts/ui-fixture-matrix.sh @reisi007
+/.github/CODEOWNERS @reisi007
