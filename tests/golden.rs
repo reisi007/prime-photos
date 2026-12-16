@@ -1,8 +1,12 @@
 //! Checked-in golden-baseline gate for the Rune live-fixture matrix (Linux).
 //!
-//! The matrix in `mod gate` replicates `scripts/capture-rune-ui-review.sh`
-//! exactly: every `--rune-backup-live-fixture` capture at `--scale 1`, German
-//! locale (`LC_ALL=de_DE.UTF-8`), one PNG per scene x theme x size.
+//! The matrix is single-sourced in `scripts/ui-fixture-matrix.sh` (parsed
+//! at runtime by the `matrix` submodule, and cross-checked against the fixture's
+//! `const SCENES` array in `src/rune_backup_live/live_fixture.rs`); the
+//! capture script sources the same fragment. It replicates
+//! `scripts/capture-rune-ui-review.sh` exactly: every
+//! `--rune-backup-live-fixture` capture at `--scale 1`, German locale
+//! (`LC_ALL=de_DE.UTF-8`), one PNG per scene x theme x size.
 //! Baselines live in `tests/golden/<name>.png` and are compared pixel-wise
 //! (Hex semantics: a pixel differs when any RGBA channel moves by more than
 //! 12; at most 1/500 = 0.2% of pixels may differ).
@@ -19,7 +23,9 @@
 //!   ICD (contains `lvp`).
 //! - Update (local re-baseline only, never in CI):
 //!   `PRIME_UPDATE_GOLDENS=1 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json cargo test --locked --features rune-ui-spike --test golden -- --nocapture`
-//!   renders straight into `tests/golden/` and prints the written baselines.
+//!   renders into the temp renders dir first and copies each successful
+//!   render into `tests/golden/` (a failed render therefore never destroys
+//!   the existing baseline), then prints the written baselines.
 //!   Guard: update mode refuses to run unless this is a Linux build **and**
 //!   `VK_ICD_FILENAMES` contains `lvp` (Lavapipe), so a macOS/Metal or
 //!   other-font run cannot silently produce baselines Linux CI would
@@ -47,10 +53,20 @@
 //!
 //! Without `--features rune-ui-spike` the real gate is compiled out; a
 //! loud stub test then runs instead (and passes) so the absence is visible
-//! locally. The gating CI job always passes the feature.
+//! locally. In a plain `cargo test` run the stub's `eprintln` is captured
+//! (it needs `--nocapture` to show) -- the always-visible signal is the
+//! test name `golden_gate_compiled_out_without_feature` itself. The
+//! gating CI job always passes the feature.
+
+// The submodule lives beside the baselines in `tests/golden/`; the
+// explicit path also keeps Cargo from discovering it as its own target.
+#[cfg(feature = "rune-ui-spike")]
+#[path = "golden/matrix.rs"]
+mod matrix;
 
 #[cfg(feature = "rune-ui-spike")]
 mod gate {
+    use super::matrix::{self, Entry};
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -62,64 +78,15 @@ mod gate {
     /// At most `1 / MISMATCH_DIVISOR` (0.2%) of pixels may exceed the tolerance.
     const MISMATCH_DIVISOR: usize = 500;
 
-    const THEMES: [&str; 2] = ["light", "dark"];
-    /// Scenes at the base size, in capture-script order.
-    const SCENES: [&str; 5] = ["mixed", "empty", "settings", "about", "licenses"];
-    /// Scenes additionally captured at the two extra sizes.
-    const EXTRA_SIZE_SCENES: [&str; 2] = ["mixed", "empty"];
-    /// Extra sizes in capture-script order (`extra_sizes=(1000x700 760x560)`).
-    const EXTRA_SIZES: [&str; 2] = ["1000x700", "760x560"];
-    const BASE_SIZE: &str = "1400x900";
-
     /// Pixel rects `(x0, y0, x1, y1)` (exclusive ends) zeroed in both images
     /// before an About comparison. Measured on both themes of the
     /// 1400x900 About baseline (identical rows/cols): the version line
     /// occupies rows 437..=449, cols 741..=886; the copyright line rows
-    /// 566..=575, cols 753..=875. The rects pad those rows by ~6 px and
+    /// 565..=575, cols 752..=875. The rects pad those rows by ~6 px and
     /// span the full text-block width (700..930) with slack for a longer
     /// version string. Only the About scene is captured at 1400x900.
     const ABOUT_MASK_RECTS: [(u32, u32, u32, u32); 2] =
         [(700, 431, 930, 456), (700, 560, 930, 581)];
-
-    struct Entry {
-        /// Capture name without extension, e.g. `live-mixed-light-1400x900`.
-        name: String,
-        /// Arguments before `--scale 1 --snap <path>`, mirroring the capture
-        /// script's `capture_png` invocation order.
-        args: Vec<String>,
-    }
-
-    fn entry(scene: &str, theme: &str, size: &str) -> Entry {
-        Entry {
-            name: format!("live-{scene}-{theme}-{size}"),
-            args: vec![
-                "--rune-backup-live-fixture".to_owned(),
-                "--scene".to_owned(),
-                scene.to_owned(),
-                "--theme".to_owned(),
-                theme.to_owned(),
-                "--size".to_owned(),
-                size.to_owned(),
-            ],
-        }
-    }
-
-    /// The capture matrix, built with the same loops as `capture_all` in
-    /// `scripts/capture-rune-ui-review.sh` (18 captures).
-    fn matrix() -> Vec<Entry> {
-        let mut entries = Vec::new();
-        for theme in THEMES {
-            for scene in SCENES {
-                entries.push(entry(scene, theme, BASE_SIZE));
-            }
-            for scene in EXTRA_SIZE_SCENES {
-                for size in EXTRA_SIZES {
-                    entries.push(entry(scene, theme, size));
-                }
-            }
-        }
-        entries
-    }
 
     fn env_is_one(name: &str) -> bool {
         std::env::var(name).is_ok_and(|value| value == "1")
@@ -363,77 +330,94 @@ mod gate {
             }
         }
 
-        let entries = matrix();
-        for entry in &entries {
-            let destination = if update {
-                golden_dir.join(format!("{}.png", entry.name))
-            } else {
-                renders_dir.join(format!("{}.png", entry.name))
-            };
-            if let Err(error) = render(entry, &destination) {
-                failures.push(format!(
-                    "{}: render failed{require_note}: {error}",
-                    entry.name
-                ));
-                continue;
+        let entries = match matrix::matrix(&manifest) {
+            Ok(entries) => Some(entries),
+            Err(mut matrix_failures) => {
+                failures.append(&mut matrix_failures);
+                None
             }
-            if update {
-                written.push(format!("{}.png", entry.name));
-            } else {
-                let golden = golden_dir.join(format!("{}.png", entry.name));
-                if let Err(error) = compare(entry, &destination, &golden, &actual_dir) {
-                    failures.push(error);
+        };
+        if let Some(entries) = &entries {
+            for entry in entries {
+                // Both modes render into the temp renders dir first. In
+                // update mode the render is copied into `golden_dir` only
+                // after it succeeded, so a failed render can never destroy
+                // the existing baseline it was meant to replace.
+                let destination = renders_dir.join(format!("{}.png", entry.name));
+                if let Err(error) = render(entry, &destination) {
+                    failures.push(format!(
+                        "{}: render failed{require_note}: {error}",
+                        entry.name
+                    ));
+                    continue;
                 }
-            }
-        }
-
-        // Coverage: the baseline file set must equal the matrix exactly.
-        let expected: BTreeSet<String> = entries
-            .iter()
-            .map(|entry| format!("{}.png", entry.name))
-            .collect();
-        match std::fs::read_dir(&golden_dir) {
-            Ok(read_dir) => {
-                let mut on_disk: BTreeSet<String> = BTreeSet::new();
-                for item in read_dir {
-                    match item {
-                        Ok(item) => {
-                            let name = item.file_name().to_string_lossy().into_owned();
-                            if name.ends_with(".png") {
-                                on_disk.insert(name);
-                            }
-                        }
-                        Err(error) => {
-                            failures.push(format!(
-                                "cannot read entry in {}: {error}",
-                                golden_dir.display()
-                            ));
-                        }
+                if update {
+                    let target = golden_dir.join(format!("{}.png", entry.name));
+                    match std::fs::copy(&destination, &target) {
+                        Ok(_) => written.push(format!("{}.png", entry.name)),
+                        Err(error) => failures.push(format!(
+                            "{}: cannot copy rendered baseline to {}: {error}",
+                            entry.name,
+                            target.display()
+                        )),
+                    }
+                } else {
+                    let golden = golden_dir.join(format!("{}.png", entry.name));
+                    if let Err(error) = compare(entry, &destination, &golden, &actual_dir) {
+                        failures.push(error);
                     }
                 }
-                let missing: Vec<&String> = expected.difference(&on_disk).collect();
-                let orphans: Vec<&String> = on_disk.difference(&expected).collect();
-                if !missing.is_empty() || !orphans.is_empty() {
-                    let missing_text: Vec<&str> =
-                        missing.iter().map(|name| name.as_str()).collect();
-                    let orphan_text: Vec<&str> = orphans.iter().map(|name| name.as_str()).collect();
+            }
+
+            // Coverage: the baseline file set must equal the matrix exactly.
+            let expected: BTreeSet<String> = entries
+                .iter()
+                .map(|entry| format!("{}.png", entry.name))
+                .collect();
+            match std::fs::read_dir(&golden_dir) {
+                Ok(read_dir) => {
+                    let mut on_disk: BTreeSet<String> = BTreeSet::new();
+                    for item in read_dir {
+                        match item {
+                            Ok(item) => {
+                                let name = item.file_name().to_string_lossy().into_owned();
+                                if name.ends_with(".png") {
+                                    on_disk.insert(name);
+                                }
+                            }
+                            Err(error) => {
+                                failures.push(format!(
+                                    "cannot read entry in {}: {error}",
+                                    golden_dir.display()
+                                ));
+                            }
+                        }
+                    }
+                    let missing: Vec<&String> = expected.difference(&on_disk).collect();
+                    let orphans: Vec<&String> = on_disk.difference(&expected).collect();
+                    if !missing.is_empty() || !orphans.is_empty() {
+                        let missing_text: Vec<&str> =
+                            missing.iter().map(|name| name.as_str()).collect();
+                        let orphan_text: Vec<&str> =
+                            orphans.iter().map(|name| name.as_str()).collect();
+                        failures.push(format!(
+                            "golden coverage mismatch in {}: matrix entries without baseline: [{}]; \
+                             baseline files without matrix entry: [{}] \
+                             (matrix has {} entries, directory has {} PNGs)",
+                            golden_dir.display(),
+                            missing_text.join(", "),
+                            orphan_text.join(", "),
+                            expected.len(),
+                            on_disk.len(),
+                        ));
+                    }
+                }
+                Err(error) => {
                     failures.push(format!(
-                        "golden coverage mismatch in {}: matrix entries without baseline: [{}]; \
-                         baseline files without matrix entry: [{}] \
-                         (matrix has {} entries, directory has {} PNGs)",
-                        golden_dir.display(),
-                        missing_text.join(", "),
-                        orphan_text.join(", "),
-                        expected.len(),
-                        on_disk.len(),
+                        "cannot read golden directory {}: {error}",
+                        golden_dir.display()
                     ));
                 }
-            }
-            Err(error) => {
-                failures.push(format!(
-                    "cannot read golden directory {}: {error}",
-                    golden_dir.display()
-                ));
             }
         }
 

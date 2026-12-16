@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The fixture matrix (themes/scenes/sizes) lives in exactly one place.
+source "$ROOT/scripts/ui-fixture-matrix.sh"
 BIN="${RUNE_UI_BIN:-$ROOT/target/debug/prime-photos}"
 OUT="${RUNE_UI_REVIEW_OUT:-$ROOT/target/rune-ui-review}"
 if [[ "$BIN" != /* ]]; then
@@ -38,19 +40,19 @@ capture_tree() {
 
 # Real production live_view, rendered from a synthetic LiveState. No login,
 # settings or old backup fixture and no retired backup-smoke route.
-scenes=(mixed empty settings about licenses)
-extra_sizes=(1000x700 760x560)
+# Matrix (UI_THEMES/UI_SCENES/UI_EXTRA_SIZE_SCENES/UI_EXTRA_SIZES/UI_BASE_SIZE)
+# is sourced from scripts/ui-fixture-matrix.sh above.
 
 capture_all() {
   local theme scene size filename
-  for theme in light dark; do
-    for scene in "${scenes[@]}"; do
-      filename="live-$scene-$theme-1400x900"
-      capture_png "$filename" --scene "$scene" --theme "$theme" --size 1400x900
-      capture_tree "$filename" --scene "$scene" --theme "$theme" --size 1400x900
+  for theme in "${UI_THEMES[@]}"; do
+    for scene in "${UI_SCENES[@]}"; do
+      filename="live-$scene-$theme-$UI_BASE_SIZE"
+      capture_png "$filename" --scene "$scene" --theme "$theme" --size "$UI_BASE_SIZE"
+      capture_tree "$filename" --scene "$scene" --theme "$theme" --size "$UI_BASE_SIZE"
     done
-    for scene in mixed empty; do
-      for size in "${extra_sizes[@]}"; do
+    for scene in "${UI_EXTRA_SIZE_SCENES[@]}"; do
+      for size in "${UI_EXTRA_SIZES[@]}"; do
         filename="live-$scene-$theme-$size"
         capture_png "$filename" --scene "$scene" --theme "$theme" --size "$size"
         capture_tree "$filename" --scene "$scene" --theme "$theme" --size "$size"
