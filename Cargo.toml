@@ -62,6 +62,9 @@ keyring = { version = "3", default-features = false, features = ["apple-native",
 # Linux XDG portal path. SVG stays off because build.rs supplies PNGs.
 rune = { git = "https://github.com/anomalyco/rune", rev = "c92e462e9b0acfe6aab191a062bd33b1fcd25823", default-features = false, features = ["accessibility", "dbus", "metal-backend", "native-file-dialog"] }
 
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear" }
+
 [build-dependencies]
 # Rasterises `assets/*.svg` into PNGs inside `OUT_DIR` (see `build.rs`).
 # Pure Rust so the Linux/Windows CI can build the assets too; `default-features

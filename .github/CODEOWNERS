@@ -1,0 +1,12 @@
+# Required review by the repo owner for the golden gate and workflow
+# surfaces (security follow-up from the #98 review): these files define
+# what CI runs and what counts as a matching render, so changes to them
+# must not land without owner review.
+.github/workflows/ @reisi007
+.github/dependabot.yml @reisi007
+tests/golden.rs @reisi007
+tests/golden/matrix.rs @reisi007
+tests/golden/*.png @reisi007
+scripts/capture-rune-ui-review.sh @reisi007
+scripts/ui-fixture-matrix.sh @reisi007
+/.github/CODEOWNERS @reisi007

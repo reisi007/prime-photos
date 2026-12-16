@@ -4499,6 +4499,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tear-pbt",
  "tokio",
  "toml",
  "tray-icon",
@@ -5894,6 +5895,35 @@ dependencies = [
  "thiserror 2.0.21",
  "windows",
  "windows-version",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear#49ae6e0ffd53700ff568c8b1d5ebf82318f3e148"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear#49ae6e0ffd53700ff568c8b1d5ebf82318f3e148"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear#49ae6e0ffd53700ff568c8b1d5ebf82318f3e148"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
