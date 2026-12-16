@@ -54,6 +54,32 @@ fn strip_surrounding_quotes(token: &str) -> &str {
     }
 }
 
+fn unique_matrix_line<'a>(
+    content: &'a str,
+    var: &str,
+    prefix: &str,
+    expected: &str,
+    path: &Path,
+    failures: &mut Vec<String>,
+) -> Option<&'a str> {
+    let mut definitions = content.lines().filter(|line| line.starts_with(prefix));
+    let Some(line) = definitions.next() else {
+        failures.push(format!(
+            "{}: missing expected variable {var} (`{expected}` line)",
+            path.display()
+        ));
+        return None;
+    };
+    if definitions.next().is_some() {
+        failures.push(format!(
+            "{}: duplicate definitions for {var} (expected exactly one `{expected}` line)",
+            path.display()
+        ));
+        return None;
+    }
+    Some(line)
+}
+
 /// Parse one `NAME=(token token ...)` line from the matrix fragment.
 /// A missing or malformed variable is a collected failure naming the
 /// file and the expected variable -- never a silent fallback.
@@ -64,11 +90,14 @@ fn parse_matrix_array(
     failures: &mut Vec<String>,
 ) -> Option<Vec<String>> {
     let prefix = format!("{var}=(");
-    let Some(line) = content.lines().find(|line| line.starts_with(&prefix)) else {
-        failures.push(format!(
-            "{}: missing expected variable {var} (`{var}=(...)` line)",
-            path.display()
-        ));
+    let Some(line) = unique_matrix_line(
+        content,
+        var,
+        &prefix,
+        &format!("{var}=(...)"),
+        path,
+        failures,
+    ) else {
         return None;
     };
     let (Some(open), Some(close)) = (line.find('('), line.rfind(')')) else {
@@ -108,11 +137,14 @@ fn parse_matrix_scalar(
     failures: &mut Vec<String>,
 ) -> Option<String> {
     let prefix = format!("{var}=");
-    let Some(line) = content.lines().find(|line| line.starts_with(&prefix)) else {
-        failures.push(format!(
-            "{}: missing expected variable {var} (`{var}=value` line)",
-            path.display()
-        ));
+    let Some(line) = unique_matrix_line(
+        content,
+        var,
+        &prefix,
+        &format!("{var}=value"),
+        path,
+        failures,
+    ) else {
         return None;
     };
     let value = strip_surrounding_quotes(line[prefix.len()..].trim());
@@ -258,4 +290,67 @@ pub fn matrix(manifest: &Path) -> Result<Vec<Entry>, Vec<String>> {
         }
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_matrix_array, parse_matrix_scalar};
+    use std::path::Path;
+
+    const MATRIX_PATH: &str = "scripts/ui-fixture-matrix.sh";
+
+    #[test]
+    fn parse_matrix_array_rejects_duplicate_definitions() {
+        let content = "UI_SCENES=(alpha)\nUI_SCENES=(beta)\n";
+        let mut failures = Vec::new();
+
+        let parsed =
+            parse_matrix_array(content, "UI_SCENES", Path::new(MATRIX_PATH), &mut failures);
+
+        assert!(parsed.is_none());
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains(MATRIX_PATH));
+        assert!(failures[0].contains("UI_SCENES"));
+        assert!(failures[0].contains("duplicate definitions"));
+    }
+
+    #[test]
+    fn parse_matrix_scalar_rejects_duplicate_definitions() {
+        let content = "UI_BASE_SIZE=1400x900\nUI_BASE_SIZE=1600x1000\n";
+        let mut failures = Vec::new();
+
+        let parsed = parse_matrix_scalar(
+            content,
+            "UI_BASE_SIZE",
+            Path::new(MATRIX_PATH),
+            &mut failures,
+        );
+
+        assert!(parsed.is_none());
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains(MATRIX_PATH));
+        assert!(failures[0].contains("UI_BASE_SIZE"));
+        assert!(failures[0].contains("duplicate definitions"));
+    }
+
+    #[test]
+    fn parse_matrix_parsers_accept_single_active_definition() {
+        let mut failures = Vec::new();
+        let array = parse_matrix_array(
+            "# UI_SCENES=(ignored)\nUI_SCENES=(alpha beta)\n",
+            "UI_SCENES",
+            Path::new(MATRIX_PATH),
+            &mut failures,
+        );
+        let scalar = parse_matrix_scalar(
+            "# UI_BASE_SIZE=ignored\nUI_BASE_SIZE='1400x900'\n",
+            "UI_BASE_SIZE",
+            Path::new(MATRIX_PATH),
+            &mut failures,
+        );
+
+        assert_eq!(array, Some(vec!["alpha".to_owned(), "beta".to_owned()]));
+        assert_eq!(scalar.as_deref(), Some("1400x900"));
+        assert!(failures.is_empty());
+    }
 }
