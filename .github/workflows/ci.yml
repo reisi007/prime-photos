@@ -50,7 +50,9 @@ jobs:
 
       # System-Abhängigkeiten (docs/dev/BUILD.md §5): wry/WebKitGTK 4.1 + GTK3,
       # tray-icon (libayatana-appindicator3), native-tls (System-OpenSSL),
-      # pkg-config + C-Compiler (rusqlite "bundled" übersetzt SQLite aus C-Quellen).
+      # pkg-config + C-Compiler (rusqlite "bundled" übersetzt SQLite aus C-Quellen),
+      # Lavapipe/Software-Vulkan (mesa-vulkan-drivers + libvulkan1) für das
+      # Golden-Gate ohne GPU.
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
@@ -59,6 +61,9 @@ jobs:
             libgtk-3-dev \
             libayatana-appindicator3-dev \
             libssl-dev \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            locales \
             pkg-config \
             build-essential
 
@@ -75,6 +80,32 @@ jobs:
 
       - name: cargo test --locked
         run: cargo test --locked
+
+      # Golden-Baseline-Gate (Linux/Lavapipe): vergleicht die Rune-Fixture-
+      # Matrix pixelweise gegen tests/golden/. PRIME_REQUIRE_RENDERER=1 verlangt
+      # Lavapipe (VK_ICD_FILENAMES mit "lvp") und zählt einen fehlenden Renderer
+      # als Fehler statt zu skippen. PRIME_UPDATE_GOLDENS/PRIME_ALLOW_ANY_RENDERER
+      # sind im Step-env auf "0" gepinnt (Step-env schlägt eine $GITHUB_ENV-
+      # Vergiftung durch frühere Steps); der Test verweigert Update+Require
+      # zusätzlich selbst.
+      - name: cargo test --locked --features rune-ui-spike --test golden
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          PRIME_REQUIRE_RENDERER: "1"
+          PRIME_UPDATE_GOLDENS: "0"
+          PRIME_ALLOW_ANY_RENDERER: "0"
+        run: |
+          sudo locale-gen de_DE.UTF-8
+          cargo test --locked --features rune-ui-spike --test golden
+
+      - name: Upload golden actual renders on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: golden-actual
+          path: target/golden-actual/**
+          if-no-files-found: ignore
+          retention-days: 7
 
       # Hinweis: bewusst KEIN Gate auf Warnungen oder clippy. Der Crate-Stand
       # hat bekannte Warnungen (siehe Auftrag); CI bleibt auf build+test begrenzt.
