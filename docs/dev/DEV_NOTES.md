@@ -154,7 +154,7 @@ byteweise gleich, nur Sichtbarkeit (`pub(crate)`) und Modulzugehörigkeit änder
   `npx -y rea-agents@6.4.0 mcp` und braucht bei jedem Connect die npm-Registry. Die Maschine hatte
   heute 13:00–18:00 DNS-Flackern (`getaddrinfo ENOTFOUND`, 9–18/h — auch Model-Fetch/Update-Check
   betroffen). Gegen eine unresolvable Registry retryt npm ~70 s; OpenCode's MCP-Connect-Timeout
-  bricht vorher ab ⇒ „Request timed out". `codegraph` (lokales Binary, kein Netz) lief durch —
+  bricht vorher ab ⇒ „Request timed out". Ein lokaler Test ohne Netz lief durch —
   daran wurde die Ursache eingegrenzt. Älteres Symptom (vor 12:04, alter Server-Prozess ohne `npx`
   im PATH): `NotFound: ChildProcess.spawn` — mit Service-Neustart erledigt.
 - **Fix (User gewählt: minimal):** `command: ["npx","-y","--prefer-offline","rea-agents@6.4.0","mcp"]`
@@ -188,7 +188,7 @@ Nummern sind **Momentaufnahmen** und driften mit jedem Umbau (z. B.
 `is_content_duplicate_code` in `SPEC_FILE_IDENTITY.md`: als `:368` genannt, richtig ist
 `:449`; der `content_seen`-Aufruf als `:602` genannt, richtig ist `:661`). **Regel:**
 beim Lesen eines solchen Verweises die **Symbolstelle** nachschlagen
-(Codegraph/`grep -n`) statt der Zahl zu vertrauen; wer so eine Datei anfasst, korrigiert
+(`grep -n`) statt der Zahl zu vertrauen; wer so eine Datei anfasst, korrigiert
 die Verweise, die er verifiziert hat. Bestehende Abschnitte werden nicht umnummeriert.
 
 ## 13. README bleibt versionsfrei (User-Entscheidung 2026-10-17)

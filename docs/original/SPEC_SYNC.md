@@ -711,8 +711,8 @@ unused because the call site passes the *body* key twice. → **belegt** (absenc
 
 ## 5. Gap analysis vs. our port (committed state)
 
-Our committed code was read for this table (`src/`, 20 modules, ~6.2k lines; CodeGraph was
-not used). The short version: **our port has no bidirectional sync at all** — it is a one-way
+Our committed code was read for this table (`src/`, 20 modules, ~6.2k lines; no
+code index was used). The short version: **our port has no bidirectional sync at all** — it is a one-way
 uploader. The only places the word "sync" appears are `background_sync` (a periodic *re-scan
 and upload* loop) and Rust's `std`/`tokio::sync` primitives. → **belegt**
 

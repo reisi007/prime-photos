@@ -561,10 +561,10 @@ Einträge „Unser ..." sind historische Angaben und keine Current-code-Aussagen
 | `CloudDrivePickerViewModel` | `ilspycmd -t` | `GetRootBranch`, `GetNodeBranch` |
 | `NodeBranch` | `ilspycmd -t` | `Parents`, `Current`, `Children`, `TotalItems` |
 | `BackupScannerWorker` | `ilspycmd -t` | `ProcessScanRequest`, `DestinationNodeNotAvailable` |
-| `src/prime_photos.rs` | `codegraph_explore` | `upload_picture`, `update_web_pictures_dir_node` |
-| `src/folders.rs` | `codegraph_explore` | `BackupFolder` |
-| `src/backup_config.rs` | `codegraph_explore` | `render_backup_config` |
-| `src/backup.rs` | `codegraph_explore` | `start_folder_upload`, `finalize_upload` |
+| `src/prime_photos.rs` | `grep` + read | `upload_picture`, `update_web_pictures_dir_node` |
+| `src/folders.rs` | `grep` + read | `BackupFolder` |
+| `src/backup_config.rs` | `grep` + read | `render_backup_config` |
+| `src/backup.rs` | `grep` + read | `start_folder_upload`, `finalize_upload` |
 
 ### 11.4 Was übernommen wurde (mit Grund)
 

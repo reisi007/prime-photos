@@ -5,7 +5,6 @@ geprüft am: 2026-11-01
 
 | Skill | angewandt? | wo im Projekt | offene Position |
 |---|---|---|---|
-| `codegraph-project-setup` | ja | `.codegraph/.gitignore:1`, `.githooks/pre-commit:1` | |
 | `build-verify` | ja | `AGENTS.md` § Arbeitsweise (Skill `build-verify`) | |
 | `skills-marker` | ja | `AGENTS.skills.md:3` | |
 | `laravel` | nein | | Rust-Projekt, kein PHP |
