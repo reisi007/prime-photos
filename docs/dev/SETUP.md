@@ -141,20 +141,17 @@ Honest notes:
 
 | Tool | Path | Version | Purpose |
 |---|---|---|---|
-| `git` | `/usr/bin/git` | `2.54.0 (Apple Git-157)` | commits, tags, hooks (`.githooks/pre-commit` → CodeGraph sync) |
+| `git` | `/usr/bin/git` | `2.54.0 (Apple Git-157)` | commits, tags, hooks (`.githooks/pre-commit`) |
 | `gh` | `/opt/homebrew/bin/gh` | `2.101.0 (2026-09-15)` | PRs, issues, release/CI observation |
 | `python3` | `/opt/homebrew/bin/python3` | `3.14.7` | helper scripts (`config_setup.py`, `config_update.py`, `packaging/gen-third-party-licenses.sh`) |
 | `node` | `~/.nvm/versions/node/v26.8.1/bin/node` | `v26.8.1` | host for `npx`-based tooling |
 | `npx` | `~/.nvm/versions/node/v26.8.1/bin/npx` | `11.19.0` | launches the `rea` MCP server |
-| `codegraph` | `~/.local/bin/codegraph` → `~/.codegraph/versions/v1.6.2/bin/codegraph` | `1.6.2` | the code-intelligence index of this repo (`.codegraph/`) |
 
 - **`gh`** is *not* part of this repo's release flow — releases run through `git tag` +
   `.github/workflows/release.yml`. `gh` is for PRs/issues and for watching runs.
 - **`rea` MCP server** (reverse-engineering tools) is started by the agent harness, not by hand:
   `npx -y --prefer-offline rea-agents@6.4.0 mcp` (`~/.config/opencode/opencode.jsonc`). So `node`/
   `npx` must be on `PATH` for REA to work.
-- **`codegraph`**: `codegraph serve --mcp` is the MCP server; `.githooks/pre-commit` refreshes the
-  index with `codegraph sync -q` and **fails open** (a missing `codegraph` only prints a warning).
 
 ## 6. Third-party licence generation — what is actually used
 
