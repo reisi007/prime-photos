@@ -1,4 +1,5 @@
 use super::{accepts_drop_path, LiveState};
+use super::super::widgets::action_button;
 use crate::folders::FolderStatus;
 use crate::i18n::{tr, tr2};
 use crate::platform::app_shared::ONE_TIME_IDX;
@@ -97,7 +98,7 @@ pub(in crate::rune_backup_live) fn backup_row(
         theme.text_secondary
     };
     let progress = crate::upload::folder_progress_text(progress_status, done.min(total), total);
-    let row = col()
+    let mut row = col()
         .key("one-time-backup-row")
         .w_full()
         .padding(12.0)
@@ -127,5 +128,15 @@ pub(in crate::rune_backup_live) fn backup_row(
                 .color(theme.text_secondary)
                 .wrap(),
         );
+    if !running {
+        row = row.child(action_button(
+            "one-time-remove",
+            tr("Entfernen").to_owned(),
+            theme,
+            colors.primary_fill,
+            colors.primary_foreground,
+            |state: &mut LiveState, _| state.remove_one_time(),
+        ));
+    }
     Some(row)
 }

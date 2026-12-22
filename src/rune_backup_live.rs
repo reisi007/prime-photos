@@ -172,7 +172,17 @@ impl LiveState {
 
     fn finish_upload_if_needed(&mut self) -> bool {
         let active = self.upload.lock().unwrap().active;
-        if self.was_active && !active {
+        if active {
+            if self.one_time.is_none() {
+                return false;
+            }
+            let shared = self.upload.lock().unwrap();
+            let (totals, done, failed) =
+                (shared.folder_total.clone(), shared.folder_done.clone(), shared.folder_failed.clone());
+            drop(shared);
+            return one_time::settle_one_time_if_done(self, &totals, &done, &failed);
+        }
+        if self.was_active {
             self.was_active = false;
             let (paths, totals, done, failed, cancelled, run_done, run_failed, run_total) = {
                 let shared = self.upload.lock().unwrap();
@@ -187,16 +197,7 @@ impl LiveState {
                     shared.total,
                 )
             };
-            if one_time::finish_if_one_time(
-                self,
-                &totals,
-                &done,
-                &failed,
-                run_done,
-                run_failed,
-                run_total,
-                cancelled,
-            ) {
+            if one_time::finish_if_one_time(self, &totals, &done, &failed, cancelled) {
                 if !cancelled && self.config.notifications {
                     crate::notify::run_finished(run_done, run_failed, run_total);
                 }

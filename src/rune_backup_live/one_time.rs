@@ -305,18 +305,16 @@ impl LiveState {
         ) {
             return false;
         }
-        let Some((display_path, files)) = DedupIndex::open().one_time_queue() else {
-            self.one_time_resume = false;
-            return false;
-        };
-        let files = supported_images(files);
-        if files.is_empty() {
-            self.one_time_resume = false;
-            return false;
+        if let Some(row) = self.one_time.as_ref() {
+            if !row.path.exists() {
+                return false;
+            }
         }
-        self.one_time_resume = false;
-        self.begin_one_time_run(display_path, files);
-        true
+        resume_one_time_from(&DedupIndex::open(), self)
+    }
+
+    pub(super) fn remove_one_time(&mut self) {
+        remove_one_time_with(&DedupIndex::open(), self);
     }
 
     fn begin_one_time_run(&mut self, display_path: PathBuf, files: Vec<PathBuf>) {
@@ -372,9 +370,73 @@ pub(super) fn finish_if_one_time(
     totals: &HashMap<usize, usize>,
     done: &HashMap<usize, usize>,
     failed: &HashMap<usize, usize>,
-    run_done: usize,
-    run_failed: usize,
-    run_total: usize,
+    cancelled: bool,
+) -> bool {
+    finish_if_one_time_with(&DedupIndex::open(), state, totals, done, failed, cancelled)
+}
+
+fn resume_one_time_from(index: &DedupIndex, state: &mut LiveState) -> bool {
+    let Some((display_path, files)) = index.one_time_queue() else {
+        state.one_time_resume = false;
+        return false;
+    };
+    let files = supported_images(files);
+    if files.is_empty() {
+        state.one_time_resume = false;
+        return false;
+    }
+    if !display_path.exists() {
+        // The source (e.g. an external volume) is not mounted: keep the queue
+        // and the row waiting instead of burning every file as failed.
+        return false;
+    }
+    state.one_time_resume = false;
+    state.begin_one_time_run(display_path, files);
+    true
+}
+
+/// `Some(true)` only when the one-time part itself is complete: background-sync
+/// files in the same run are irrelevant for the persisted queue.
+fn one_time_settled(
+    totals: &HashMap<usize, usize>,
+    done: &HashMap<usize, usize>,
+    failed: &HashMap<usize, usize>,
+) -> Option<bool> {
+    let &total = totals.get(&ONE_TIME_IDX)?;
+    let done = done.get(&ONE_TIME_IDX).copied().unwrap_or(0);
+    let failed = failed.get(&ONE_TIME_IDX).copied().unwrap_or(0);
+    Some(failed == 0 && done >= total)
+}
+
+fn drop_one_time(index: &DedupIndex, state: &mut LiveState) {
+    index.clear_one_time_queue();
+    state.one_time = None;
+    state.one_time_resume = false;
+}
+
+/// Clears a finished one-time part while the overall run is still active.
+/// Returns false without opening SQLite when there is nothing to drop.
+pub(super) fn settle_one_time_if_done(
+    state: &mut LiveState,
+    totals: &HashMap<usize, usize>,
+    done: &HashMap<usize, usize>,
+    failed: &HashMap<usize, usize>,
+) -> bool {
+    if state.one_time.is_none() || one_time_settled(totals, done, failed) != Some(true) {
+        return false;
+    }
+    drop_one_time(&DedupIndex::open(), state);
+    true
+}
+
+/// Decides completion from the one-time part alone: background-sync files in
+/// the same run must neither delay nor block clearing the persisted queue.
+fn finish_if_one_time_with(
+    index: &DedupIndex,
+    state: &mut LiveState,
+    totals: &HashMap<usize, usize>,
+    done: &HashMap<usize, usize>,
+    failed: &HashMap<usize, usize>,
     cancelled: bool,
 ) -> bool {
     let Some(&total) = totals.get(&ONE_TIME_IDX) else {
@@ -383,23 +445,31 @@ pub(super) fn finish_if_one_time(
     if cancelled {
         return true;
     }
+    let done = done.get(&ONE_TIME_IDX).copied().unwrap_or(0);
+    let failed = failed.get(&ONE_TIME_IDX).copied().unwrap_or(0);
     if let Some(one_time) = state.one_time.as_mut() {
         one_time.total_files = total;
-        one_time.uploaded_files = done.get(&ONE_TIME_IDX).copied().unwrap_or(0);
+        one_time.uploaded_files = done;
         one_time.last_updated = chrono::Local::now().format("%d.%m.%Y %H:%M").to_string();
-        one_time.status = if failed.get(&ONE_TIME_IDX).copied().unwrap_or(0) > 0 {
+        one_time.status = if failed > 0 {
             FolderStatus::Error
         } else {
             FolderStatus::Done
         };
     }
-    if run_failed == 0 && run_done + run_failed >= run_total {
-        DedupIndex::open().clear_one_time_queue();
+    if failed == 0 && done >= total {
+        drop_one_time(index, state);
     }
     true
+}
+
+fn remove_one_time_with(index: &DedupIndex, state: &mut LiveState) {
+    drop_one_time(index, state);
 }
 
 mod view;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_settle;
 pub(super) use view::{backup_row, drop_zone};

@@ -388,3 +388,78 @@ fn pending_conflict_takes_modal_priority_over_target_form() {
         assert!(runtime.find(key).is_some(), "missing conflict action {key}");
     }
 }
+
+fn one_time_row() -> BackupFolder {
+    transient_target(&Config::default(), PathBuf::from("/synthetic/photos"), 2)
+}
+
+#[test]
+fn finished_one_time_part_clears_the_queue_even_while_other_folders_run() {
+    // A background-sync failure must not keep the finished one-time queue alive.
+    let failure_cases: [HashMap<usize, usize>; 2] =
+        [HashMap::new(), HashMap::from([(3, 1)])];
+    for failed in failure_cases {
+        let index = DedupIndex::in_memory();
+        index.set_one_time_queue(
+            Path::new("/synthetic/photos"),
+            &[PathBuf::from("/synthetic/photos/a.jpg")],
+        );
+        let mut state = signed_out_state();
+        state.one_time = Some(one_time_row());
+        state.one_time_resume = true;
+        let totals = HashMap::from([(ONE_TIME_IDX, 1), (3, 4)]);
+        let done = HashMap::from([(ONE_TIME_IDX, 1), (3, 1)]);
+
+        assert!(finish_if_one_time_with(
+            &index, &mut state, &totals, &done, &failed, false
+        ));
+        assert_eq!(index.one_time_queue(), None);
+        assert!(state.one_time.is_none());
+        assert!(!state.one_time_resume);
+    }
+}
+
+#[test]
+fn failed_one_time_part_keeps_the_queue_and_marks_the_row_as_error() {
+    let index = DedupIndex::in_memory();
+    index.set_one_time_queue(
+        Path::new("/synthetic/photos"),
+        &[PathBuf::from("/synthetic/photos/a.jpg")],
+    );
+    let mut state = signed_out_state();
+    state.one_time = Some(one_time_row());
+    let totals = HashMap::from([(ONE_TIME_IDX, 2)]);
+    let done = HashMap::from([(ONE_TIME_IDX, 1)]);
+    let failed = HashMap::from([(ONE_TIME_IDX, 1)]);
+
+    assert!(finish_if_one_time_with(
+        &index, &mut state, &totals, &done, &failed, false
+    ));
+    assert!(index.one_time_queue().is_some());
+    let row = state.one_time.expect("failed row stays visible");
+    assert_eq!(row.status, FolderStatus::Error);
+    assert_eq!(row.uploaded_files, 1);
+    assert_eq!(row.total_files, 2);
+}
+
+#[test]
+fn cancelled_one_time_run_keeps_queue_and_row_untouched() {
+    let index = DedupIndex::in_memory();
+    index.set_one_time_queue(
+        Path::new("/synthetic/photos"),
+        &[PathBuf::from("/synthetic/photos/a.jpg")],
+    );
+    let mut state = signed_out_state();
+    state.one_time = Some(one_time_row());
+    state.one_time_resume = true;
+    let totals = HashMap::from([(ONE_TIME_IDX, 1)]);
+    let done = HashMap::from([(ONE_TIME_IDX, 1)]);
+    let failed = HashMap::new();
+
+    assert!(finish_if_one_time_with(
+        &index, &mut state, &totals, &done, &failed, true
+    ));
+    assert!(index.one_time_queue().is_some());
+    assert!(state.one_time.is_some());
+    assert!(state.one_time_resume);
+}
