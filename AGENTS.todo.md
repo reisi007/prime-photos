@@ -36,7 +36,7 @@ Details **UNKNOWN**), Nav-Icon-Maße (Recon liefert keine Pixelwerte), echte Spe
 bereits **Out**), macOS-Signatur/Benachrichtigungen, Multi-Fenster-Zeile, Win/Linux-„Beenden".
 
 **4. Hygiene-Reste aus Verifikationen** — bei der nächsten Berührung der jeweiligen Datei mitziehen
-(`src/login.rs:491`, `src/i18n.rs:149`, Naht-Test Autostart, `aggregate_progress`-Designfrage,
+(`src/login.rs:491`, Naht-Test Autostart, `aggregate_progress`-Designfrage,
 DMG-Skript, Token-Rotation, **Marge im `QUEUE_BELOW_H`/`page_heights`-Kommentar in `src/backup.rs`**,
 **Test-Isolations-Race:** `src/tray.rs` setzt global `set_lang(En)`, während `upload::tests` denselben
 globalen Zustand parallel liest — Verifier-Befund 2026-10-17, isoliert und single-thread grün)
