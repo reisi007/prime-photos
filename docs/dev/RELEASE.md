@@ -1528,6 +1528,25 @@ Auto-Merge-Workflows (`.github/workflows/dependabot-metadata.yml`,
   Build-Provenance-Nachweis; Ad-hoc-Signatur und fehlende Notarisierung bleiben wie in
   §4–§6 dokumentiert.
 
+**Release v0.4.1 (veröffentlicht):**
+
+- **Freigabe, Tag und Release:** Ausdrückliche Benutzerfreigabe am `2026-12-22` nach lokaler Abnahme des installierten Bundles (Oberfläche Deutsch, Kontoname in der Seitenleiste, „Jetzt Sichern" ohne direkten Fehler). Der annotierte Tag `v0.4.1` (Tag-Objekt `5304849`) zeigt auf Commit `2d9b9b3`. Der GitHub-Release [v0.4.1](https://github.com/reisi007/prime-photos/releases/tag/v0.4.1) wurde am `2026-12-22T21:59:55Z` veröffentlicht, **nicht** als Draft und **nicht** als Pre-Release. Zuerst lag ein Draft mit dem lokal signierten DMG vor; das DMG wurde vor der Veröffentlichung ersetzt und der Tag auf den finalen Stand verschoben, danach ergänzte der Tag-Push die Linux/Windows-Assets über den Release-Workflow.
+- **Inhalt v0.4.1:** Bugfix-Release aus den Issues #103, #104 und #105 sowie einem i18n-Fix: #103 beendet die einmalige Sicherung anhand ihrer eigenen Zähler (Queue verschwindet nach dem Lauf), #104 beendet eine vom Server abgelehnte Sitzung sofort mit klarer Anmelde-Aufforderung statt Endlos-Refresh und macht „Bei Amazon anmelden" nach Neustart/Reset wieder erreichbar, #105 verwendet für die Cookie-Namen den Marktplatz statt des Ländercodes (at/ch → de), und `C`/`POSIX`-Locales zählen nicht mehr als Englisch. Commits: `b9d9acf` (#103), `1ca1167` (#104), `5050e7d` (#105), `2d9b9b3` (i18n).
+- **Release-CI:** Die Pushes auf `main` waren grün: CI `51172525509` und Agent gates `51172525841` auf `1ca1167`; CI `51178427758` und Agent gates `51178427604` auf `2d9b9b3`. Der Release-Run `51179209636` (Tag-Push) schloss `Build windows-x64`, `Build linux-x64` und `Publish GitHub Release` erfolgreich ab; SignPath-/GPG-Schritte waren mangels Secrets übersprungen, die Node-20-Deprecation-Warnung besteht weiterhin.
+- **Assets** (Bytes und sha256 laut GitHub-API):
+
+  | Asset | Bytes | sha256 |
+  |---|---:|---|
+  | `Prime-Photos-linux-x64.deb` | 17.713.416 | `41ade2754188f9106a997542efc09ff84a5f347e7571a03edfc9bba207b87724` |
+  | `Prime-Photos-linux-x64.tar.gz` | 23.654.083 | `35af883765e9d430c215d16addd26f0a9d8b0d226cb152062c9b03f9db540f41` |
+  | `Prime-Photos-macos-arm64.dmg` | 19.618.392 | `3a2030234e7727d9cfa821de796b7343e9314105d99c7a72198f8516dba1e0b5` |
+  | `Prime-Photos-windows-x64.zip` | 17.847.827 | `afcc893e6a16839194411cd705e8fa28a9101a6075caedba0700c7a3b9dc385a` |
+
+  Das macOS-DMG wurde manuell hochgeladen; lokaler und GitHub-SHA-256 sind identisch.
+- **Bundle und DMG (lokal, §4):** `VERSION=0.4.1 BUILD=18 ./packaging/make-app.sh` mit der stabilen lokalen Identität `Prime Photos Local Signer` (`CODESIGN_IDENTITY`; nicht ad-hoc). `codesign --verify` meldete „valid on disk" und „satisfies its Designated Requirement"; `CFBundleShortVersionString 0.4.1`, `CFBundleVersion 18`, `CFBundleIdentifier de.reisinger.prime-photos`. `hdiutil verify` auf dem DMG: **VALID**; das gemountete DMG enthält dasselbe Bundle (Version/Build/Identifier geprüft, `codesign --verify --deep --strict` grün).
+- **Lokal verifiziert:** Das Bundle wurde nach `/Applications/Prime Photos.app` installiert, erneut signaturgeprüft und gestartet; mit Marktplatz „Österreich · amazon.de" wurde die Sitzung ohne HTTP 401 wiederhergestellt (#105), die Oberfläche war Deutsch (Start ohne `LANG`/`LC_*`, `NSLocale` de-AT).
+- **Grenzen:** Windows und Linux wurden gebaut und veröffentlicht, aber nicht zur Laufzeit geprüft; keine Notarisierung, die stabile Signatur ist lokal und nicht im Repo hinterlegt; für das manuell hochgeladene DMG gibt es keinen Build-Provenance-Nachweis.
+
 ---
 
 ## 10. Bekannte Einschränkung: Dependabot-Warnung `glib` (Linux-Backend)
