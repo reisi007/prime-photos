@@ -7,8 +7,10 @@ is retried on the next 3-second worker tick, independently of the next
 access-token refresh appointment. This applies to cookie-mint failures during
 login and after a successful token refresh. A cookie failure neither moves the
 access-token appointment, invalidates the session, nor consumes an access-token
-retry attempt. While offline, both kinds of work remain paced; there is no
-busy loop.
+retry attempt. **Exception (Issue #104):** a cookie mint rejected with a
+terminal token answer (HTTP 401, or HTTP 400 naming the bare parameter
+`source_token`) invalidates the session at once instead of retrying. While
+offline, both kinds of work remain paced; there is no busy loop.
 
 ## How it works
 
@@ -26,15 +28,26 @@ busy loop.
   minting fails during login or after a successful refresh, retry it on the next
   3-second worker tick; do not wait for the 80%-of-lifetime access-token
   appointment. Cookie-only retries do not refresh the access token, change its
-  appointment, consume its retry budget, or invalidate the session. A successful
-  retry is delivered through the existing in-memory cookie handoff to the UI.
+  appointment, consume its retry budget, or invalidate the session — except a
+  terminal token rejection (Issue #104), which ends the session at once. A
+  successful retry is delivered through the existing in-memory cookie handoff
+  to the UI.
 - The upload engine stays cookie-based; the live cookie jar remains valid
   across token refreshes.
 - Offline does not count as a failure: a connection error
   (`AuthError::Network`) does not consume an attempt, the schedule stays,
   the next tick retries — **the app never gives up while offline**.
-- A fatal outcome (e.g. invalid refresh token) marks the session as invalid,
-  clears the tokens and returns to the sign-in screen.
+- **A terminal token rejection ends the session at once (Issue #104):**
+  `HTTP 401` at the token endpoint, or `HTTP 400` whose body names the bare
+  parameter `source_token` (observed: `InvalidValue`, "The request has an
+  invalid parameter : source_token"; `source_token_type` does **not** count),
+  marks the session invalid on the first answer.
+  One warning is logged, the worker returns, and the route deletes the token
+  from the keychain (best effort), clears the config cookies and shows the
+  sign-in state. A keychain delete that fails (e.g. user cancel) does not
+  restart the worker: the in-memory session is cleared regardless.
+- Transient server errors (5xx, 429, other 4xx, unparsable answers) keep the
+  existing 5-attempt budget; a full budget ends the session as before.
 
 ## Decisions
 
@@ -45,6 +58,19 @@ busy loop.
   Abweichung vom Original): ein Verbindungsfehler (`AuthError::Network`)
   verbraucht **keinen** Versuch, der Termin bleibt, der nächste Tick probiert
   erneut — **offline meldet nie ab**. Fataler Ausgang = Sitzung ungültig.
+
+- **Terminale Ablehnung (Issue #104):** `src/auth.rs` klassifiziert eine
+  fehlgeschlagene Token-Antwort explizit (`classify_refresh_failure`) —
+  **terminal** ist `HTTP 401` sowie `HTTP 400`, dessen Body den Parameter
+  `source_token` als eigenständigen Namen nennt (der einzige `source_token`,
+  den wir senden, ist der Refresh-Token; `source_token_type` zählt nicht);
+  **transient** bleibt alles andere (Netzwerk/offline, 5xx, 429, übrige 4xx,
+  unparsbare Antwort). Terminal → sofort Session ungültig, **ein** Warn-Log,
+  kein weiterer Versuch mit demselben Token; die Route löscht den
+  Schlüsselbund-Eintrag (best effort), leert die Cookies und zeigt
+  „Sitzung abgelaufen – bitte erneut anmelden." mit Anmelde-Aktion. Schlägt
+  das Löschen fehl, wird die In-Memory-Session trotzdem geleert (kein neuer
+  Zyklus). Transient → unveränderte 5-Versuche-Logik.
 
 - **Web-Cookies erneuern:** `POST https://api.amazon.com/auth/token?source_token=<refresh>&source_token_type=refresh_token&requested_token_type=auth_cookies&domain=.<tld>&app_name=…&app_version=…`
   — **beim Start und nach jeder erfolgreichen Auffrischung** aus dem

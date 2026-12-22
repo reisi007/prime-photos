@@ -21,7 +21,6 @@ pub(super) fn poll(state: &mut LiveState) -> bool {
         reset_expired_route(
             &mut state.page,
             &mut state.form,
-            &mut state.child_bounds,
             &mut state.status,
             crate::i18n::tr("Sitzung abgelaufen – bitte erneut anmelden.").to_owned(),
         );
@@ -64,21 +63,24 @@ fn clear_if_invalidated(
         return None;
     }
     upload.lock().unwrap().cancelled = true;
+    // Best effort: a keychain delete the user cancels must still end the
+    // in-memory session, so no worker starts another cycle with that token.
     let clear_result = token_store.clear();
     login::clear_invalidated_session(config, &mut session.lock().unwrap());
     Some(clear_result)
 }
 
+/// Return to the backup page after the session ended. The recorded sign-in
+/// bounds are kept: the region they describe stays mounted, and the next
+/// layout updates them on every move or resize.
 fn reset_expired_route(
     page: &mut LivePage,
     form: &mut Option<TargetForm>,
-    child_bounds: &mut Option<[f32; 4]>,
     status: &mut Option<String>,
     expired_status: String,
 ) {
     *page = LivePage::Backup;
     *form = None;
-    *child_bounds = None;
     *status = Some(expired_status);
 }
 
@@ -283,24 +285,69 @@ mod tests {
             edit_path: None,
             error: Some("synthetic form error".to_owned()),
         });
-        let mut child_bounds = Some([1.0, 2.0, 300.0, 400.0]);
         let mut status = Some("stale status".to_owned());
 
         reset_expired_route(
             &mut page,
             &mut form,
-            &mut child_bounds,
             &mut status,
             "Sitzung abgelaufen – bitte erneut anmelden.".to_owned(),
         );
 
         assert_eq!(page, LivePage::Backup);
         assert!(form.is_none());
-        assert!(child_bounds.is_none());
         assert_eq!(
             status.as_deref(),
             Some("Sitzung abgelaufen – bitte erneut anmelden.")
         );
+    }
+
+    /// A keychain delete can fail (e.g. the user cancels the prompt). The
+    /// session must still end in memory: no worker may run another cycle with
+    /// the rejected token, and sign-in must be available again.
+    #[test]
+    fn rune_session_invalidation_survives_a_failing_token_store_clear() {
+        struct FailingTokenStore;
+        impl TokenStore for FailingTokenStore {
+            fn save(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn load(&self) -> Result<Option<String>, String> {
+                Ok(Some("rejected-token".to_owned()))
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("user cancelled".to_owned())
+            }
+        }
+
+        let mut config = Config {
+            session_id: "session".to_owned(),
+            cookie_x_acb: "x-acb".to_owned(),
+            ..Config::default()
+        };
+        let session = Arc::new(Mutex::new(Session {
+            refresh_token: Some("rejected-token".to_owned()),
+            next_refresh: Some(Instant::now()),
+            invalid: true,
+            started: true,
+            generation: 2,
+            ..Session::default()
+        }));
+        let upload = Arc::new(Mutex::new(UploadShared::default()));
+
+        let clear_result = clear_if_invalidated(&mut config, &session, &upload, &FailingTokenStore);
+        assert_eq!(clear_result, Some(Err("user cancelled".to_owned())));
+
+        let mut session = session.lock().unwrap();
+        assert!(session.refresh_token.is_none());
+        assert!(session.next_refresh.is_none());
+        assert!(!session.invalid);
+        assert!(!session.started);
+        assert_eq!(session.generation, 3);
+        assert!(config.session_id.is_empty());
+        assert!(config.cookie_x_acb.is_empty());
+        assert!(login::prepare_session_worker(&mut session).is_none());
+        assert!(sign_in_available(&config, &session));
     }
 
     #[test]

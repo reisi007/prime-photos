@@ -35,6 +35,21 @@ struct FetchUpdate {
     failed: bool,
 }
 
+/// The line under "Angemeldet als:". Loading is shown only while a fetch runs
+/// (or is about to start); once the one retry is used up, a plain replacement
+/// text takes over instead of an endless spinner (Issue #104).
+///
+/// `attempts` keeps the failed state from flashing the replacement between the
+/// first failure and its retry: with the retry still to come (`attempts < 2`)
+/// the line keeps loading.
+pub(super) fn identity_line(name: Option<&str>, in_flight: bool, failed: bool, attempts: u8) -> String {
+    match name {
+        Some(name) => name.to_owned(),
+        None if in_flight || !failed || attempts < 2 => tr("Wird geladen …").to_owned(),
+        None => tr("Kontodaten nicht verfügbar").to_owned(),
+    }
+}
+
 impl AccountIdentity {
     pub(super) fn set_wakeup(&mut self, wakeup: Waker) {
         self.image_cache = Some(ImageCache::new(wakeup.clone()));
@@ -246,11 +261,19 @@ fn signed_in_profile(state: &LiveState, theme: tok::Theme) -> El {
                 .color(theme.text_secondary),
         )
         .child(
-            text(name.map_or_else(|| tr("Wird geladen …").to_owned(), str::to_owned))
-                .key("account-name")
-                .font(tok::type_::BODY)
-                .color(theme.text)
-                .truncate(),
+            text(identity_line(
+                name,
+                state.account_identity.in_flight,
+                state.account_identity.failed,
+                state.account_identity.attempts,
+            ))
+            // Announced politely: the line changes asynchronously (role
+            // `status` implies a polite live region).
+            .role("status")
+            .key("account-name")
+            .font(tok::type_::BODY)
+            .color(theme.text)
+            .truncate(),
         );
 
     row()
@@ -395,6 +418,14 @@ async fn fetch_account_identity(
             failed,
         },
     );
+}
+
+#[cfg(test)]
+impl AccountIdentity {
+    /// Seed the display state for a view test; the fetch machinery stays off.
+    pub(super) fn with_state_for_test(name: Option<&str>, in_flight: bool, failed: bool, attempts: u8) -> Self {
+        Self { name: name.map(str::to_owned), in_flight, failed, attempts, ..Self::default() }
+    }
 }
 
 #[cfg(test)]

@@ -55,7 +55,6 @@ impl LiveState {
         self.account_identity.reset_if_signed_out();
         self.page = LivePage::Backup;
         self.form = None;
-        self.child_bounds = None;
         self.status = Some(tr("Abgemeldet.").to_owned());
         self.persist_config_if_allowed();
         tx.set_title("Prime Photos");

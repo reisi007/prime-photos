@@ -356,6 +356,8 @@ const EN: &[(&str, &str)] = &[
     ("Gesamtfortschritt", "Overall progress"),
     ("Jetzt sichern", "Back up now"),
     ("Keine Datei wird gerade übertragen.", "No file is being transferred right now."),
+    // Sidebar account block after the identity fetch used its one retry.
+    ("Kontodaten nicht verfügbar", "Account details unavailable"),
     ("Neues Sicherungsziel", "New backup target"),
     ("Noch keine Sicherungsziele", "No backup targets yet"),
     ("Noch keine Upload-Dateien eingeplant.", "No upload files are queued yet."),
@@ -663,6 +665,7 @@ mod tests {
             ("Hauptnavigation", "Main navigation"),
             ("Konto", "Account"),
             ("Marktplatz", "Marketplace"),
+            ("Kontodaten nicht verfügbar", "Account details unavailable"),
             ("Nicht angemeldet", "Not signed in"),
             ("Sitzung wird wiederhergestellt …", "Restoring session …"),
             ("Wird geladen …", "Loading …"),

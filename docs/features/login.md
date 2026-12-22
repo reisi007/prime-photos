@@ -185,6 +185,22 @@ production sign-in action.
   `client_id` auf. Ein abgelehnter Device-Weg wird als **klare Meldung**
   gezeigt, nicht still verschluckt.
 
+- **Sitzung abgelaufen / Anmeldung nach Neustart oder Reset (Issue #104):**
+  Eine terminale Token-Ablehnung (HTTP 401 oder 400 mit `source_token`)
+  beendet die Sitzung sofort statt sie im Refresh-Zyklus zu wiederholen; die
+  UI zeigt „Sitzung abgelaufen – bitte erneut anmelden." mit Anmelde-Aktion,
+  ohne „Abmelden" und ohne Dauer-Spinner (Details:
+  [session-refresh.md](session-refresh.md)). Die Bounds der Anmelde-Region
+  werden an der **immer gerenderten** Inhalts-Region per `on_layout` erfasst,
+  nicht erst im laufenden Login-Webview: sonst scheiterte „Bei Amazon
+  anmelden" nach jedem Neustart/Reset an fehlenden `child_bounds`
+  (Henne-Ei). Die Bounds bleiben über Logout/Sitzungsende erhalten und werden
+  bei jeder Größenänderung aktualisiert. Die Kontozeile der Seitenleiste
+  zeigt „Wird geladen …" nur bis zum Abschluss des Abrufs; nach dem
+  endgültigen Fehlschlag (ein Versuch + ein Retry) steht dort „Kontodaten
+  nicht verfügbar", und mit dem Sitzungsende wird der Identitätszustand
+  zurückgesetzt.
+
 - **Kein Cookie-Rückfall mehr (User-Entscheidung 2026-10-15):** Der Cookie-**Probe**
   und der Web-/Cookie-Rückfall sind **entfernt**; der Geräteweg (PKCE) ist der
   **einzige** Anmeldeweg, ein abgelehnter Weg erscheint als klare Meldung.

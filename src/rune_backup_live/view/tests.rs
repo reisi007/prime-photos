@@ -1,9 +1,11 @@
+use super::super::account_identity::AccountIdentity;
 use super::super::test_support::{a11y_contains_text, find_a11y_node, signed_out_state};
 use super::*;
 use crate::folders::{BackupFolder, ConflictResolution, ContentFilter, FolderStatus};
 use crate::upload::QueueEntry;
 use rune::{Env, Runtime};
 use std::path::PathBuf;
+use std::time::Instant;
 
 fn production_runtime(state: LiveState) -> Runtime<LiveState> {
     let mut runtime = Runtime::new(state, live_view, (1180.0, 1400.0), Env::new(false, 1.0));
@@ -312,5 +314,178 @@ fn conditional_sections_keep_their_keys_and_texts() {
     assert!(a11y_contains_text(
         &accessibility,
         "Einstellungen konnten nicht geladen oder gespeichert werden."
+    ));
+}
+
+/// Issue #104: the sign-in region's bounds must exist while no login runs –
+/// otherwise `start_login` could never start one after a restart or reset.
+#[test]
+fn sign_in_bounds_are_recorded_before_the_login_starts() {
+    let mut runtime = production_runtime(signed_out_state());
+    for _ in 0..5 {
+        runtime.frame(1.0 / 60.0);
+    }
+    assert!(!runtime.state.login.running);
+    let bounds = runtime
+        .state
+        .child_bounds
+        .expect("layout records the sign-in region without a running login");
+    assert!(bounds[2] > 0.0 && bounds[3] > 0.0, "{bounds:?}");
+}
+
+#[test]
+fn sign_in_bounds_follow_a_window_resize() {
+    let mut runtime = production_runtime(signed_out_state());
+    for _ in 0..5 {
+        runtime.frame(1.0 / 60.0);
+    }
+    let before = runtime.state.child_bounds.expect("recorded on first layout");
+    runtime.set_viewport((1000.0, 900.0), 1.0);
+    for _ in 0..5 {
+        runtime.frame(1.0 / 60.0);
+    }
+    let after = runtime.state.child_bounds.expect("recorded after resize");
+    assert_ne!(before, after);
+}
+
+/// Issue #104: signing out keeps the recorded sign-in bounds, so the next
+/// sign-in can start without waiting for a relayout.
+#[test]
+fn sign_out_keeps_the_sign_in_bounds() {
+    let mut runtime = production_runtime(signed_in_state());
+    for _ in 0..5 {
+        runtime.frame(1.0 / 60.0);
+    }
+    assert!(runtime.state.child_bounds.is_some());
+    let (x, y) = runtime.find("sign-out").expect("signed in");
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.frame(1.0 / 60.0);
+
+    assert!(!runtime.state.logged_in());
+    assert!(
+        runtime.state.child_bounds.is_some(),
+        "logout keeps the bounds"
+    );
+    assert!(runtime.find("sign-in").is_some());
+}
+
+/// Issue #104: after a terminal rejection the route clears the session and
+/// returns to a plain sign-in state – no sign-out, no spinner, sign-in possible.
+#[test]
+fn expired_session_returns_to_a_clear_sign_in_state() {
+    let mut state = signed_in_state();
+    state.account_identity =
+        AccountIdentity::with_state_for_test(Some("Stale account"), false, false, 0);
+    state.child_bounds = Some([11.0, 22.0, 33.0, 44.0]);
+    {
+        let mut session = state.session.lock().unwrap();
+        session.refresh_token = Some("synthetic-refresh-token".to_owned());
+        session.access_token = Some("synthetic-access-token".to_owned());
+        session.next_refresh = Some(Instant::now());
+        session.started = true;
+        session.invalid = true;
+    }
+
+    super::super::session_route::poll(&mut state);
+    super::super::account_identity::poll(&mut state);
+
+    assert!(state.account_identity.name.is_none());
+    // The sign-in bounds survive the session end; they are never cleared.
+    assert_eq!(state.child_bounds, Some([11.0, 22.0, 33.0, 44.0]));
+    let runtime = production_runtime(state);
+    let accessibility = runtime.accessibility_json();
+    assert!(
+        a11y_contains_text(&accessibility, "Sitzung abgelaufen – bitte erneut anmelden."),
+        "{accessibility}"
+    );
+    // The notice is announced, not only painted.
+    let status = find_a11y_node(&accessibility, "route-status").expect("route status is accessible");
+    assert_eq!(status["role"], "status");
+    assert!(
+        runtime.state.child_bounds.is_some(),
+        "layout keeps the bounds after the session end"
+    );
+    assert!(
+        runtime.find("sign-in").is_some(),
+        "sign-in must be available again"
+    );
+    assert!(
+        runtime.find("sign-out").is_none(),
+        "no sign-out in the expired state"
+    );
+    assert!(!a11y_contains_text(&accessibility, "Wird geladen …"), "{accessibility}");
+    assert!(
+        !a11y_contains_text(&accessibility, "Sitzung wird wiederhergestellt …"),
+        "{accessibility}"
+    );
+}
+
+#[test]
+fn identity_line_shows_the_replacement_only_after_the_final_failure() {
+    use super::super::account_identity::identity_line;
+    use crate::i18n::tr;
+
+    assert_eq!(
+        identity_line(Some("Prime Photos user"), false, false, 0),
+        "Prime Photos user"
+    );
+    // While the fetch (or its one retry) runs, the loading line stays.
+    assert_eq!(identity_line(None, true, false, 0), tr("Wird geladen …"));
+    assert_eq!(identity_line(None, true, true, 1), tr("Wird geladen …"));
+    // Before the first fetch starts, a fetch is imminent: still loading.
+    assert_eq!(identity_line(None, false, false, 0), tr("Wird geladen …"));
+    // One failure with its retry still to come must not flash the replacement.
+    assert_eq!(identity_line(None, false, true, 1), tr("Wird geladen …"));
+    // Final failure: a plain replacement instead of an endless spinner.
+    assert_eq!(
+        identity_line(None, false, true, 2),
+        tr("Kontodaten nicht verfügbar")
+    );
+}
+
+/// Issue #104: the identity line shows the replacement text once the one retry
+/// is used up, and the name as soon as it is known. The line is a polite live
+/// region so the asynchronous change is announced.
+#[test]
+fn account_identity_replaces_the_loading_line_after_the_final_failure() {
+    let mut state = signed_in_state();
+    state.account_identity = AccountIdentity::with_state_for_test(None, false, true, 2);
+    let runtime = production_runtime(state);
+    let accessibility = runtime.accessibility_json();
+    assert!(
+        a11y_contains_text(&accessibility, "Kontodaten nicht verfügbar"),
+        "{accessibility}"
+    );
+    assert!(!a11y_contains_text(&accessibility, "Wird geladen …"), "{accessibility}");
+
+    // The changing line must be announced: role `status` (polite live region).
+    let node = find_a11y_node(&accessibility, "account-name").expect("account line is accessible");
+    assert_eq!(node["role"], "status");
+    assert!(
+        node["states"]
+            .as_array()
+            .is_some_and(|states| states.iter().any(|state| state == "live-polite")),
+        "{accessibility}"
+    );
+
+    // Between the first failure and its retry the replacement must not flash.
+    let mut state = signed_in_state();
+    state.account_identity = AccountIdentity::with_state_for_test(None, false, true, 1);
+    let runtime = production_runtime(state);
+    let accessibility = runtime.accessibility_json();
+    assert!(a11y_contains_text(&accessibility, "Wird geladen …"), "{accessibility}");
+    assert!(
+        !a11y_contains_text(&accessibility, "Kontodaten nicht verfügbar"),
+        "{accessibility}"
+    );
+
+    let mut state = signed_in_state();
+    state.account_identity =
+        AccountIdentity::with_state_for_test(Some("Prime Photos user"), false, false, 0);
+    let runtime = production_runtime(state);
+    assert!(a11y_contains_text(
+        &runtime.accessibility_json(),
+        "Prime Photos user"
     ));
 }

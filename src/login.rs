@@ -258,9 +258,11 @@ pub(crate) struct Session {
     pub(crate) generation: u64,
     /// True while a session worker is running for the current generation.
     pub(crate) started: bool,
-    /// Set by the worker when the session is declared invalid (too many
-    /// failed refresh attempts); consumed by
-    /// [`crate::rune_backup_live::session_route`].
+    /// Set by the worker when the session is declared invalid: the refresh
+    /// token was rejected for good (terminal answer) or the refresh budget is
+    /// spent. It blocks worker starts, further refresh/cookie work and pending
+    /// cookie application until the host route consumes it
+    /// ([`crate::rune_backup_live::session_route`]) and resets it.
     pub(crate) invalid: bool,
     /// Freshly minted cookies, picked up by `poll_session` every frame and
     /// copied into `Config` (memory only, never persisted).
@@ -384,6 +386,62 @@ fn record_access_refresh_success(
     session.next_refresh = Some(next_refresh_after_success(now, expires_in));
 }
 
+/// End the session for good (Issue #104): no further refresh, cookie retry or
+/// worker start with the same token. The host route clears the keychain,
+/// cookies and sign-in state on its next poll.
+fn invalidate_session(session: &mut Session) {
+    session.invalid = true;
+    session.access_token = None;
+    session.next_refresh = None;
+    session.cookie_retry_at = None;
+    session.started = false;
+}
+
+/// What the worker does after one failed access-token refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefreshFailureAction {
+    /// The refresh token was rejected for good: stop the worker.
+    InvalidateRejected,
+    /// The retry budget is spent: stop the worker.
+    InvalidateBudget,
+    /// Try again after the delay: transient failure (budget spent) or offline
+    /// (no budget spent).
+    RetryIn(Duration),
+}
+
+/// Record one failed access-token refresh on the session (Issue #104).
+///
+/// A terminal rejection invalidates the session at once instead of spending
+/// the remaining [`auth::ACCESS_TOKEN_MAX_RETRIES`] on a token that can never
+/// succeed. Transient errors keep the existing budget, and offline errors
+/// (`AuthError::Network`) never spend it.
+fn record_token_refresh_failure(
+    session: &mut Session,
+    attempts: &mut u32,
+    error: &auth::AuthError,
+) -> RefreshFailureAction {
+    match auth::classify_refresh_failure(error) {
+        auth::RefreshFailure::Terminal => {
+            invalidate_session(session);
+            RefreshFailureAction::InvalidateRejected
+        }
+        auth::RefreshFailure::Transient if !auth::counts_as_attempt(error) => {
+            RefreshFailureAction::RetryIn(Duration::from_secs(auth::TICK_INTERVAL_SECONDS))
+        }
+        auth::RefreshFailure::Transient => {
+            *attempts += 1;
+            if *attempts >= auth::ACCESS_TOKEN_MAX_RETRIES {
+                invalidate_session(session);
+                RefreshFailureAction::InvalidateBudget
+            } else {
+                RefreshFailureAction::RetryIn(Duration::from_secs(
+                    auth::ACCESS_TOKEN_RETRY_DELAY_SECONDS,
+                ))
+            }
+        }
+    }
+}
+
 fn record_cookie_mint_result(
     session: &mut Session,
     result: Result<ParsedCookies, auth::AuthError>,
@@ -396,10 +454,51 @@ fn record_cookie_mint_result(
             Ok(())
         }
         Err(error) => {
-            schedule_cookie_retry(session, now);
+            if auth::classify_refresh_failure(&error) == auth::RefreshFailure::Terminal {
+                // The token itself was rejected: a retry cannot succeed.
+                invalidate_session(session);
+            } else {
+                schedule_cookie_retry(session, now);
+            }
             Err(error)
         }
     }
+}
+
+/// Apply one cookie-mint answer and act on it. Returns `false` when the worker
+/// must stop: either the refresh token was rejected for good, or the answer
+/// belongs to a superseded generation (logout/new login meanwhile) and was
+/// discarded.
+fn settle_cookie_mint(
+    session: &Arc<Mutex<Session>>,
+    my_gen: u64,
+    result: Result<ParsedCookies, auth::AuthError>,
+    success: &str,
+    wakeup: &SessionWakeup,
+) -> bool {
+    let (cookie_result, invalidated) = {
+        let mut s = session.lock().unwrap();
+        if s.generation != my_gen {
+            return false;
+        }
+        let cookie_result = record_cookie_mint_result(&mut s, result, Instant::now());
+        (cookie_result, s.invalid)
+    };
+    match cookie_result {
+        Ok(()) => {
+            log::info!("{success}");
+            wakeup();
+        }
+        Err(e) if invalidated => {
+            log::warn!("Sitzung abgelaufen: Refresh-Token wurde vom Server abgelehnt ({e}).");
+            wakeup();
+            return false;
+        }
+        // A transient cookie failure is retried by the worker itself; there is
+        // nothing for the UI to do.
+        Err(e) => log::warn!("Cookies konnten nicht erneuert werden: {e}"),
+    }
+    true
 }
 
 fn install_login_session(
@@ -452,7 +551,9 @@ fn due_session_work(
 /// [`Session::next_refresh`] is due, and mints fresh cookies independently when
 /// their retry is due. Offline errors do **not** count as access-token attempts
 /// and never sign out. After [`auth::ACCESS_TOKEN_MAX_RETRIES`] failed access
-/// token attempts the session is declared invalid.
+/// token attempts the session is declared invalid; a terminal token rejection
+/// ([`auth::classify_refresh_failure`], Issue #104) invalidates it at once and
+/// stops the worker without another attempt on the same token.
 pub(crate) async fn session_worker(
     session: Arc<Mutex<Session>>,
     country: String,
@@ -514,55 +615,66 @@ pub(crate) async fn session_worker(
                         &refresh_token,
                     )
                     .await;
-                    let cookie_result = {
-                        let mut s = session.lock().unwrap();
-                        // Re-check the generation *inside* the lock, after the
-                        // awaits: a "log out" during the refresh bumped it, so
-                        // writing now would resurrect the discarded session.
-                        if s.generation != my_gen {
-                            return;
-                        }
-                        record_cookie_mint_result(&mut s, cookies, Instant::now())
-                    };
-                    match cookie_result {
-                        Ok(()) => log::info!("Web-Cookies erneuert."),
-                        Err(e) => log::warn!("Cookies konnten nicht erneuert werden: {e}"),
+                    // Re-checks the generation inside the lock, after the
+                    // awaits: a "log out" during the refresh bumped it, so
+                    // writing now would resurrect the discarded session.
+                    if !settle_cookie_mint(
+                        &session,
+                        my_gen,
+                        cookies,
+                        "Web-Cookies erneuert.",
+                        &wakeup,
+                    ) {
+                        return;
                     }
-                    wakeup();
                     // This pass already minted cookies after the successful
                     // access-token refresh, whether or not a retry was pending.
                     continue;
                 }
-                Err(e) if !auth::counts_as_attempt(&e) => {
-                    // Offline access-token failures keep their existing policy:
-                    // retry on the next worker tick without consuming budget.
-                    next_token_attempt_at = Some(next_cookie_retry_at(Instant::now()));
-                }
                 Err(e) => {
-                    attempts += 1;
-                    if attempts >= auth::ACCESS_TOKEN_MAX_RETRIES {
+                    let action = {
                         let mut s = session.lock().unwrap();
-                        // Same re-check as the success path: never invalidate a
+                        // Same re-check as the success path: never change a
                         // session that was already superseded while we awaited.
                         if s.generation != my_gen {
                             return;
                         }
-                        s.invalid = true;
-                        s.access_token = None;
-                        s.next_refresh = None;
-                        s.cookie_retry_at = None;
-                        s.started = false;
-                        wakeup();
-                        return;
+                        record_token_refresh_failure(&mut s, &mut attempts, &e)
+                    };
+                    match action {
+                        RefreshFailureAction::InvalidateRejected => {
+                            // The cause is the token itself, not the budget.
+                            // One line only: the route clears keychain, cookies
+                            // and sign-in state on its next poll.
+                            log::warn!(
+                                "Sitzung abgelaufen: Refresh-Token wurde vom Server abgelehnt ({e})."
+                            );
+                            wakeup();
+                            return;
+                        }
+                        RefreshFailureAction::InvalidateBudget => {
+                            // The budget is spent on transient errors: keep the
+                            // familiar "attempts" wording, not a rejection claim.
+                            log::warn!(
+                                "Auffrischung fehlgeschlagen ({attempts}/{}): {e}",
+                                auth::ACCESS_TOKEN_MAX_RETRIES
+                            );
+                            wakeup();
+                            return;
+                        }
+                        RefreshFailureAction::RetryIn(delay) => {
+                            // Offline failures keep their existing policy: retry
+                            // on the next tick without consuming budget and
+                            // without a warning.
+                            if auth::counts_as_attempt(&e) {
+                                log::warn!(
+                                    "Auffrischung fehlgeschlagen ({attempts}/{}): {e}",
+                                    auth::ACCESS_TOKEN_MAX_RETRIES
+                                );
+                            }
+                            next_token_attempt_at = Some(Instant::now() + delay);
+                        }
                     }
-                    log::warn!(
-                        "Auffrischung fehlgeschlagen ({attempts}/{}): {e}",
-                        auth::ACCESS_TOKEN_MAX_RETRIES
-                    );
-                    next_token_attempt_at = Some(
-                        Instant::now()
-                            + Duration::from_secs(auth::ACCESS_TOKEN_RETRY_DELAY_SECONDS),
-                    );
                 }
             }
         }
@@ -576,19 +688,14 @@ pub(crate) async fn session_worker(
             }
             let cookies = auth::fetch_auth_cookies(&client, &country, &language, &refresh_token)
                 .await;
-            let result = {
-                let mut s = session.lock().unwrap();
-                if s.generation != my_gen {
-                    return;
-                }
-                record_cookie_mint_result(&mut s, cookies, Instant::now())
-            };
-            match result {
-                Ok(()) => {
-                    log::info!("Web-Cookies erneut gemintet.");
-                    wakeup();
-                }
-                Err(e) => log::warn!("Cookies konnten nicht erneuert werden: {e}"),
+            if !settle_cookie_mint(
+                &session,
+                my_gen,
+                cookies,
+                "Web-Cookies erneut gemintet.",
+                &wakeup,
+            ) {
+                return;
             }
         }
     }
@@ -797,6 +904,7 @@ fn apply_parsed_cookies(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tear_pbt::prelude::*;
 
     fn parsed_cookies() -> ParsedCookies {
         ParsedCookies {
@@ -955,5 +1063,228 @@ mod tests {
         assert_eq!(session.next_refresh, Some(access_appointment));
         assert!(session.cookie_retry_at.is_none());
         assert!(session.pending_cookies.is_some());
+    }
+
+    fn rejected_token() -> auth::AuthError {
+        auth::AuthError::HttpStatus {
+            status: 400,
+            body: r#"{"error_code":"InvalidValue","error_description":"The request has an invalid parameter : source_token"}"#.to_string(),
+        }
+    }
+
+    #[test]
+    fn terminal_refresh_rejection_invalidates_at_once_and_blocks_a_restart() {
+        let mut session = Session {
+            refresh_token: Some("refresh".to_string()),
+            access_token: Some("access".to_string()),
+            next_refresh: Some(Instant::now()),
+            cookie_retry_at: Some(Instant::now()),
+            started: true,
+            ..Session::default()
+        };
+        let mut attempts = 0;
+
+        assert_eq!(
+            record_token_refresh_failure(&mut session, &mut attempts, &rejected_token()),
+            RefreshFailureAction::InvalidateRejected
+        );
+
+        // No retry was spent, nothing is scheduled, and no worker may start
+        // again for this session – even if the keychain delete fails later.
+        assert_eq!(attempts, 0);
+        assert!(session.invalid);
+        assert!(session.access_token.is_none());
+        assert!(session.next_refresh.is_none());
+        assert!(session.cookie_retry_at.is_none());
+        assert!(!session.started);
+        assert!(prepare_session_worker(&mut session).is_none());
+        let work = due_session_work(&session, Instant::now(), None);
+        assert!(work.refresh_token.is_none());
+        assert!(!work.refresh_access_token);
+        assert!(!work.mint_cookies);
+    }
+
+    #[test]
+    fn terminal_cookie_mint_rejection_invalidates_instead_of_retrying() {
+        let now = Instant::now();
+        let mut session = Session {
+            refresh_token: Some("refresh".to_string()),
+            ..Session::default()
+        };
+
+        assert!(record_cookie_mint_result(&mut session, Err(rejected_token()), now).is_err());
+
+        assert!(session.invalid);
+        assert!(session.cookie_retry_at.is_none());
+        assert!(session.pending_cookies.is_none());
+    }
+
+    #[test]
+    fn settle_cookie_mint_stops_the_worker_on_a_terminal_rejection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let session = Arc::new(Mutex::new(Session {
+            refresh_token: Some("refresh".to_string()),
+            generation: 3,
+            ..Session::default()
+        }));
+        let wakeups = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&wakeups);
+        let wakeup: SessionWakeup = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+
+        assert!(!settle_cookie_mint(
+            &session,
+            3,
+            Err(rejected_token()),
+            "Web-Cookies erneuert.",
+            &wakeup
+        ));
+        assert!(session.lock().unwrap().invalid);
+        assert_eq!(wakeups.load(Ordering::SeqCst), 1);
+
+        // A result from a superseded generation is discarded, not written.
+        let session = Arc::new(Mutex::new(Session::default()));
+        assert!(!settle_cookie_mint(
+            &session,
+            9,
+            Ok(parsed_cookies()),
+            "Web-Cookies erneuert.",
+            &wakeup
+        ));
+        assert!(session.lock().unwrap().pending_cookies.is_none());
+
+        // Even a terminal rejection from a superseded generation must not
+        // touch the session that replaced it.
+        let session = Arc::new(Mutex::new(Session::default()));
+        assert!(!settle_cookie_mint(
+            &session,
+            9,
+            Err(rejected_token()),
+            "Web-Cookies erneuert.",
+            &wakeup
+        ));
+        assert!(!session.lock().unwrap().invalid);
+    }
+
+    #[test]
+    fn transient_refresh_failures_spend_the_budget_and_offline_never_does() {
+        let mut session = Session {
+            refresh_token: Some("refresh".to_string()),
+            ..Session::default()
+        };
+        let mut attempts = 0;
+
+        // Offline: no attempt, no invalidation, no matter how often.
+        for _ in 0..10 {
+            assert_eq!(
+                record_token_refresh_failure(
+                    &mut session,
+                    &mut attempts,
+                    &auth::AuthError::Network("offline".to_string()),
+                ),
+                RefreshFailureAction::RetryIn(Duration::from_secs(auth::TICK_INTERVAL_SECONDS))
+            );
+            assert_eq!(attempts, 0);
+            assert!(!session.invalid);
+        }
+
+        // Transient server answers keep the existing budget …
+        for expected in 1..auth::ACCESS_TOKEN_MAX_RETRIES {
+            assert_eq!(
+                record_token_refresh_failure(
+                    &mut session,
+                    &mut attempts,
+                    &auth::AuthError::HttpStatus {
+                        status: 503,
+                        body: "unavailable".to_string(),
+                    },
+                ),
+                RefreshFailureAction::RetryIn(Duration::from_secs(
+                    auth::ACCESS_TOKEN_RETRY_DELAY_SECONDS
+                ))
+            );
+            assert_eq!(attempts, expected);
+            assert!(!session.invalid);
+        }
+        // … and end the session once it is spent.
+        assert_eq!(
+            record_token_refresh_failure(
+                &mut session,
+                &mut attempts,
+                &auth::AuthError::HttpStatus {
+                    status: 503,
+                    body: "unavailable".to_string(),
+                },
+            ),
+            RefreshFailureAction::InvalidateBudget
+        );
+        assert!(session.invalid);
+    }
+
+    /// Failure sequences of the refresh worker, as the worker sees them:
+    /// `0` offline, `1` transient server error, `2` terminal token rejection.
+    /// The property folds them through the real reducer and checks the
+    /// contract: a terminal rejection ends the session immediately, offline
+    /// never spends the budget, and the budget ends the session exactly once.
+    #[tear_pbt::test(runs = 150)]
+    fn failure_sequences_never_retry_a_rejected_token() {
+        property(gens::vec(gens::u8_range(0..=2), 0..=12), |_cx, kinds| {
+            let mut session = Session {
+                refresh_token: Some("synthetic-refresh-token".to_string()),
+                ..Session::default()
+            };
+            let mut attempts = 0u32;
+            let mut terminal_seen = false;
+            let mut counted = 0u32;
+            for kind in kinds {
+                if session.invalid {
+                    // The worker stops here; later errors never reach it.
+                    break;
+                }
+                let error = match kind {
+                    0 => auth::AuthError::Network("offline".to_string()),
+                    1 => auth::AuthError::HttpStatus {
+                        status: 503,
+                        body: "unavailable".to_string(),
+                    },
+                    _ => rejected_token(),
+                };
+                let before = attempts;
+                let action = record_token_refresh_failure(&mut session, &mut attempts, &error);
+                match kind {
+                    0 => {
+                        prop_assert_eq!(attempts, before);
+                        prop_assert!(!session.invalid);
+                        prop_assert!(matches!(action, RefreshFailureAction::RetryIn(_)));
+                    }
+                    1 => {
+                        counted += 1;
+                        prop_assert_eq!(attempts, before + 1);
+                    }
+                    _ => {
+                        terminal_seen = true;
+                        prop_assert!(matches!(
+                            action,
+                            RefreshFailureAction::InvalidateRejected
+                        ));
+                        prop_assert!(session.invalid);
+                    }
+                }
+            }
+            prop_assert_eq!(
+                session.invalid,
+                terminal_seen || counted >= auth::ACCESS_TOKEN_MAX_RETRIES
+            );
+            prop_assert_eq!(attempts, counted.min(auth::ACCESS_TOKEN_MAX_RETRIES));
+            if session.invalid {
+                prop_assert!(session.next_refresh.is_none());
+                prop_assert!(session.cookie_retry_at.is_none());
+                prop_assert!(!session.started);
+                prop_assert!(prepare_session_worker(&mut session).is_none());
+            }
+        })
+        .check();
     }
 }

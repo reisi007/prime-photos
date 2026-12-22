@@ -9,8 +9,9 @@
 //! [`client_id`], [`register_device`], [`KeyringTokenStore`] and
 //! [`fetch_auth_cookies`]. Since S-C the **session is wired in** too:
 //! `login::session_worker` consumes [`refresh_access_token`],
-//! [`fetch_auth_cookies`], [`next_refresh_delay`], [`counts_as_attempt`] and
-//! the refresh constants, and [`deregister`] backs `logout`.
+//! [`fetch_auth_cookies`], [`next_refresh_delay`], [`counts_as_attempt`],
+//! [`classify_refresh_failure`] and the refresh constants, and [`deregister`]
+//! backs `logout`.
 
 use std::time::Duration;
 
@@ -179,6 +180,68 @@ pub(crate) fn next_refresh_delay(expires_in_seconds: i64) -> Duration {
 /// (HTTP status, empty token, JSON error) count towards the retry budget.
 pub(crate) fn counts_as_attempt(e: &AuthError) -> bool {
     !matches!(e, AuthError::Network(_))
+}
+
+/// What a failed token refresh means for the session (Issue #104).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RefreshFailure {
+    /// The server rejected the refresh token itself: no retry can succeed.
+    Terminal,
+    /// Retrying may succeed (offline, 5xx, 429, …): keep the existing budget.
+    Transient,
+}
+
+/// Classify a failed token refresh (Issue #104).
+///
+/// The token endpoint answers **HTTP 401** for an invalid token and **HTTP 400**
+/// naming the bare parameter `source_token` (observed: `InvalidValue`, "The
+/// request has an invalid parameter : source_token") when the stored refresh
+/// token is expired or revoked. Both are terminal: the same token can never
+/// succeed again, so the session ends instead of cycling through the retry
+/// budget. Everything else (connection errors, 5xx, 429, other 4xx, unparsable
+/// answers) stays transient and keeps the retry logic unchanged.
+pub(crate) fn classify_refresh_failure(e: &AuthError) -> RefreshFailure {
+    match e {
+        AuthError::HttpStatus { status, body } if is_refresh_token_rejection(*status, body) => {
+            RefreshFailure::Terminal
+        }
+        _ => RefreshFailure::Transient,
+    }
+}
+
+/// Whether the token endpoint's answer rejects the refresh token we sent.
+/// A 400 can also be about another parameter; only a body naming exactly
+/// `source_token` (the refresh token) is a rejection of the token itself.
+fn is_refresh_token_rejection(status: u16, body: &str) -> bool {
+    match status {
+        401 => true,
+        400 => names_bare_source_token(body),
+        _ => false,
+    }
+}
+
+/// Whether `body` names the parameter `source_token` as a whole word.
+///
+/// The request also carries `source_token_type`, and a body about that
+/// parameter (or any longer identifier starting with `source_token`) must not
+/// be mistaken for a rejection of the token: only a boundary after the name
+/// (quote, colon, whitespace, end of text, …) counts.
+fn names_bare_source_token(body: &str) -> bool {
+    const PARAMETER: &str = "source_token";
+    let lower = body.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(index) = rest.find(PARAMETER) {
+        let after = &rest[index + PARAMETER.len()..];
+        let is_longer_name = after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !is_longer_name {
+            return true;
+        }
+        rest = after;
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -900,6 +963,81 @@ mod tests {
         }));
         assert!(counts_as_attempt(&AuthError::EmptyAccessToken));
         assert!(counts_as_attempt(&AuthError::Json("bad".to_string())));
+    }
+
+    #[test]
+    fn refresh_failure_classification_ends_only_on_a_real_token_rejection() {
+        // The rejection observed on 2026-12-22 (Issue #104): the token endpoint
+        // answered 400 because `source_token` is no longer accepted.
+        let observed = r#"{"error":"invalid_request","error_code":"InvalidValue",
+            "error_description":"The request has an invalid parameter : source_token"}"#;
+        for terminal in [
+            AuthError::HttpStatus {
+                status: 400,
+                body: observed.to_string(),
+            },
+            // The parameter name is matched case-insensitively.
+            AuthError::HttpStatus {
+                status: 400,
+                body: "SOURCE_TOKEN rejected".to_string(),
+            },
+            // A field naming the parameter exactly counts as well.
+            AuthError::HttpStatus {
+                status: 400,
+                body: r#"{"error_code":"InvalidValue","source_token":"expired"}"#.to_string(),
+            },
+            // 401 means the token is not valid, whatever the body says.
+            AuthError::HttpStatus {
+                status: 401,
+                body: "unauthorized".to_string(),
+            },
+        ] {
+            assert_eq!(
+                classify_refresh_failure(&terminal),
+                RefreshFailure::Terminal,
+                "{terminal}"
+            );
+        }
+
+        for transient in [
+            // Offline stays transient (and never spends the budget).
+            AuthError::Network("offline".to_string()),
+            AuthError::HttpStatus {
+                status: 429,
+                body: "slow down".to_string(),
+            },
+            AuthError::HttpStatus {
+                status: 500,
+                body: "internal".to_string(),
+            },
+            AuthError::HttpStatus {
+                status: 503,
+                body: "unavailable".to_string(),
+            },
+            // A 400 about something other than our refresh token.
+            AuthError::HttpStatus {
+                status: 400,
+                body: "invalid app_name".to_string(),
+            },
+            // `source_token_type` is a separate parameter we send ourselves;
+            // a complaint about it is not a rejection of the token.
+            AuthError::HttpStatus {
+                status: 400,
+                body: r#"{"error_code":"InvalidValue","error_description":"The request has an invalid parameter : source_token_type"}"#.to_string(),
+            },
+            AuthError::HttpStatus {
+                status: 403,
+                body: "forbidden".to_string(),
+            },
+            AuthError::EmptyAccessToken,
+            AuthError::Json("bad".to_string()),
+        ] {
+            assert_eq!(
+                classify_refresh_failure(&transient),
+                RefreshFailure::Transient,
+                "{transient}"
+            );
+        }
     }
 
     #[test]

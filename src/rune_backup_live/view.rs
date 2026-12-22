@@ -320,6 +320,7 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
     let status = state.status.as_ref().map(|value| {
         text(value.clone())
             .key("route-status")
+            .role("status") // route notices appear asynchronously: announce them
             .font(tok::type_::LABEL)
             .color(theme.text_secondary)
     });
@@ -353,15 +354,6 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
                     )
                     .child(login_button),
             )
-            .on_layout(|state: &mut LiveState, rect| {
-                let bounds = crate::wry_host::bounds_from_layout(rect);
-                state.child_bounds = Some(bounds);
-                if state.login.running {
-                    state
-                        .login
-                        .set_bounds(login::rect(bounds[0], bounds[1], bounds[2], bounds[3]));
-                }
-            })
     } else {
         let mut content = col()
             .key("backup-content")
@@ -399,6 +391,19 @@ pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {
             .scroll(ScrollSpec { stick_bottom: false })
             .child(content)
     };
+    // The sign-in webview covers exactly this region, so its bounds are
+    // recorded on every layout – also while no login runs. Recording them only
+    // in the running login region was a hen-and-egg problem: after a restart or
+    // a session reset the bounds were missing and sign-in could never start.
+    let main_content = main_content.on_layout(|state: &mut LiveState, rect| {
+        let bounds = crate::wry_host::bounds_from_layout(rect);
+        state.child_bounds = Some(bounds);
+        if state.login.running {
+            state
+                .login
+                .set_bounds(login::rect(bounds[0], bounds[1], bounds[2], bounds[3]));
+        }
+    });
     let mut root = row()
         .key("rune-backup-production")
         .role("window")
