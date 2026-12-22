@@ -50,8 +50,8 @@ and it is deleted as soon as the one-time part is complete.
 
 - **One-Time-Queue (Drag&Drop) wird temporär in SQLite gespeichert**
   (Entscheidung 2026-10-14): die abgelegten Dateien landen in derselben
-  SQLite, in der der MD5-Dedup-Index liegt, und werden **nach vollständig
-  abgeschlossenem Upload wieder gelöscht**. Damit überlebt die Zeile
+  SQLite, in der der MD5-Dedup-Index liegt, und werden **gelöscht, sobald
+  der Einmal-Teil vollständig abgeschlossen ist**. Damit überlebt die Zeile
   „Einmalige Sicherung" einen Neustart und der Lauf wird fortgesetzt (Guards
   wie Hintergrund-Sync). Das entspricht dem Original, das die Drop-Queue
   persistiert (`uploads`/`backup`, `schedule_id="ManualUpload"`,
