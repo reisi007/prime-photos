@@ -120,10 +120,22 @@ fn lang_from_locale_id(id: &str) -> Lang {
 }
 
 /// A single environment value's vote: empty or whitespace-only means "not set"
-/// and casts **no** vote (`None`); anything else is classified by
+/// and casts **no** vote (`None`). `C`, `POSIX` and their `.*` variants
+/// (`C.UTF-8`, `POSIX.UTF-8`; case-insensitive, trimmed) mean "no
+/// localization" rather than English and also cast **no** vote, so macOS can
+/// fall back to `NSLocale`. Anything else is classified by
 /// [`lang_from_locale_id`].
 fn lang_from_env_value(value: &str) -> Option<Lang> {
-    if value.trim().is_empty() {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let lower = value.to_ascii_lowercase();
+    let no_localization = lower == "c"
+        || lower == "posix"
+        || lower.starts_with("c.")
+        || lower.starts_with("posix.");
+    if no_localization {
         None
     } else {
         Some(lang_from_locale_id(value))
@@ -133,15 +145,17 @@ fn lang_from_env_value(value: &str) -> Option<Lang> {
 /// Best-effort system language.
 ///
 /// The POSIX environment variables are consulted first, in their precedence
-/// order (`LC_ALL`, then `LC_MESSAGES`, then `LANG`): the **first** one that is
-/// set and non-empty decides, so an explicit POSIX override keeps winning.
+/// order (`LC_ALL`, then `LC_MESSAGES`, then `LANG`): the **first** one that
+/// carries a real locale decides, so an explicit POSIX override keeps winning.
+/// `C`/`POSIX` (and their `.*` variants, e.g. `C.UTF-8`) mean "no localization",
+/// not English, and cast no vote.
 ///
 /// The environment alone is not enough, though: a GUI app launched from
 /// **Finder** inherits none of these variables, which would make the app start
 /// in English on a German system. On macOS the real OS locale (`NSLocale`) is
-/// therefore read as a fallback when no variable is set. Windows/Linux have no
-/// such fallback and stay on the environment. Anything unrecognised (including
-/// `C`/`POSIX`/unset) → English.
+/// therefore read as a fallback when no variable decides. Windows/Linux have no
+/// such fallback and stay on the environment; with nothing deciding there, the
+/// result is English.
 pub(crate) fn system_lang() -> Lang {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(value) = std::env::var(var) {
@@ -848,12 +862,31 @@ mod tests {
     }
 
     /// An empty or whitespace-only environment value means "not set" and casts
-    /// no vote (`None`); a real value is classified like a locale id.
+    /// no vote (`None`); the POSIX "no localization" locales (`C`, `POSIX` and
+    /// their `.*` variants such as `C.UTF-8`, case-insensitive) also cast no
+    /// vote, so macOS can fall back to `NSLocale`. A real value is classified
+    /// like a locale id.
     #[test]
     fn env_value_ignores_unset_like_values() {
-        assert_eq!(lang_from_env_value(""), None);
-        assert_eq!(lang_from_env_value("   "), None);
+        for value in [
+            "",
+            "   ",
+            "C",
+            "C.UTF-8",
+            "c.utf-8",
+            "POSIX",
+            " posix.UTF-8 ",
+        ] {
+            assert_eq!(
+                lang_from_env_value(value),
+                None,
+                "expected no vote for {value:?}"
+            );
+        }
         assert_eq!(lang_from_env_value("de_AT.UTF-8"), Some(Lang::De));
-        assert_eq!(lang_from_env_value("C"), Some(Lang::En));
+        assert_eq!(lang_from_env_value("en_US"), Some(Lang::En));
+        // Catalan starts with `c` but is a real locale, not a neutral one.
+        assert_eq!(lang_from_env_value("ca_ES"), Some(Lang::En));
+        assert_eq!(lang_from_env_value("fr_FR"), Some(Lang::En));
     }
 }

@@ -19,9 +19,13 @@ and could alter the sign-in page.
   as a fallback. On **Windows/Linux** there is no such API — the environment is
   all there is.
 - **Classification:** the language prefix `de*` (case-insensitive; `de_AT`,
-  `de-DE`, `de`) ⇒ German, everything else (`en_US`, `fr_FR`, `C`, `POSIX`,
-  unset) ⇒ English. On the reference machine (`AppleLocale = de_AT`) this makes
-  the app start in German.
+  `de-DE`, `de`) ⇒ German, everything else (`en_US`, `fr_FR`, `ca_ES`) ⇒
+  English. `C`, `POSIX` and their `.*` variants (`C.UTF-8`; case-insensitive,
+  trimmed) mean "no localization", not English: they count as no statement, so
+  on macOS the `NSLocale` fallback decides (same as unset). Without that
+  fallback (Windows/Linux) the result stays English. On the reference machine
+  (`AppleLocale = de_AT`) this makes the app start in German even under
+  `LANG=C.UTF-8`.
 - The embedded sign-in page keeps the marketplace's own language — Amazon
   decides it from the TLD + cookies/`Accept-Language`. We force **nothing**.
   Consequence: German UI + `amazon.com` ⇒ English sign-in page — deliberately

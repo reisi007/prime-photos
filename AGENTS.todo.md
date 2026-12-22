@@ -145,10 +145,6 @@ Ausdrücklich **ohne** Starttermin:
 - **Token-Rotation offen (Vorfall 2026-10-16):** ein `security add-generic-password`-Aufruf hatte den
   Refresh-Token kurz in der Prozessliste (`ps`) stehen; eine **neue Anmeldung** rotiert ihn. Nur
   offen, falls seither nicht neu angemeldet wurde.
-- **Code-Kommentar hinter der Doku (Verifier-Merker 2026-10-17):** der Kommentar an
-  `src/i18n.rs:149` nennt weiterhin „`C`/`POSIX`/`unset` → Englisch" — auf macOS ist der
-  unset-Fall seit 5.21 die `NSLocale`-Abfrage. Die Doku wurde korrigiert, der Code-Kommentar
-  nicht; bei der nächsten Berührung von `src/i18n.rs` mitziehen.
 - Queue-Paginierung, Fehlerfenster (`readdtoqueue`/`retryall`), Pause **pro Ordner**, Sortierung/Filter
   + Größen-Spalte, Tray-Status-Popup, „Details anzeigen"-Panel, Videos: siehe „Reihenfolge" oben bzw.
   die jeweilige `docs/features/`-Datei.
