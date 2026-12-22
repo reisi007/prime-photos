@@ -686,6 +686,22 @@ impl PrimePhotos {
         since_epoch.as_millis().to_string()
     }
 
+    /// `Cookie` header of the marketplace session: `session-id` plus the three
+    /// `acb` cookies. The `acb` names carry [`urls::cookie_suffix`] (the
+    /// marketplace's country code), never the raw country and never the
+    /// marketplace domain: `at`/`ch` sign in on amazon.de and therefore send
+    /// `x-acbde`/`at-acbde`/`ubid-acbde`, while e.g. `us` keeps `x-acbus`.
+    fn session_cookie_header(&self) -> String {
+        let suffix = urls::cookie_suffix(&self.conf.country);
+        format!(
+            "session-id={}; x-acb{suffix}={}; at-acb{suffix}={}; ubid-acb{suffix}={}",
+            self.conf.session_id,
+            self.conf.cookie_x_acb,
+            self.conf.cookie_at_acb,
+            self.conf.cookie_ubid_acb
+        )
+    }
+
     /// Build common headers for API requests (cached to avoid rebuilding)
     fn build_common_headers(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -697,21 +713,7 @@ impl PrimePhotos {
                 .unwrap(),
         );
         headers.insert("User-Agent", self.conf.user_agent.parse().unwrap());
-        headers.insert(
-            "Cookie",
-            format!(
-                "session-id={}; x-acb{}={}; at-acb{}={}; ubid-acb{}={}",
-                self.conf.session_id,
-                self.conf.country,
-                self.conf.cookie_x_acb,
-                self.conf.country,
-                self.conf.cookie_at_acb,
-                self.conf.country,
-                self.conf.cookie_ubid_acb
-            )
-            .parse()
-            .unwrap(),
-        );
+        headers.insert("Cookie", self.session_cookie_header().parse().unwrap());
         headers.insert("x-amzn-SessionId", self.conf.session_id.parse().unwrap());
         headers
     }
@@ -746,21 +748,7 @@ impl PrimePhotos {
                 .unwrap(),
         );
         headers.append("User-Agent", self.conf.user_agent.parse().unwrap());
-        headers.append(
-            "Cookie",
-            format!(
-                "session-id={}; x-acb{}={}; at-acb{}={}; ubid-acb{}={}",
-                self.conf.session_id,
-                self.conf.country,
-                self.conf.cookie_x_acb,
-                self.conf.country,
-                self.conf.cookie_at_acb,
-                self.conf.country,
-                self.conf.cookie_ubid_acb
-            )
-            .parse()
-            .unwrap(),
-        );
+        headers.append("Cookie", self.session_cookie_header().parse().unwrap());
         headers.append("x-amzn-SessionId", self.conf.session_id.parse().unwrap());
 
         // Stop early
@@ -1664,6 +1652,58 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Synthetic session material (no real cookies) for the `Cookie` header.
+    fn synthetic_session(country: &str) -> PrimePhotos {
+        let mut conf = Config::default();
+        conf.country = country.to_string();
+        conf.session_id = "synthetic-session".to_string();
+        conf.cookie_x_acb = "synthetic-x-acb".to_string();
+        conf.cookie_at_acb = "synthetic-at-acb".to_string();
+        conf.cookie_ubid_acb = "synthetic-ubid-acb".to_string();
+        PrimePhotos::new(&conf, true)
+    }
+
+    fn cookie_header(photos: &PrimePhotos) -> String {
+        photos
+            .build_common_headers()
+            .get(reqwest::header::COOKIE)
+            .expect("common headers carry a Cookie header")
+            .to_str()
+            .expect("the synthetic cookie header is ASCII")
+            .to_string()
+    }
+
+    #[test]
+    fn cookie_header_uses_the_amazon_de_names_for_at_and_ch() {
+        for country in ["at", "ch"] {
+            assert_eq!(
+                cookie_header(&synthetic_session(country)),
+                "session-id=synthetic-session; x-acbde=synthetic-x-acb; at-acbde=synthetic-at-acb; ubid-acbde=synthetic-ubid-acb",
+                "{country} signs in on amazon.de, so its cookies are de-suffixed"
+            );
+        }
+    }
+
+    #[test]
+    fn cookie_header_keeps_the_de_names_for_de() {
+        assert_eq!(
+            cookie_header(&synthetic_session("de")),
+            "session-id=synthetic-session; x-acbde=synthetic-x-acb; at-acbde=synthetic-at-acb; ubid-acbde=synthetic-ubid-acb",
+        );
+    }
+
+    #[test]
+    fn cookie_header_uses_the_country_code_not_the_marketplace_domain_for_us() {
+        // amazon.com is the marketplace, but its cookies are `x-acbus` etc.;
+        // a `com` suffix from `marketplace_domain` would break the default
+        // (`Config::default().country == "us"`) configuration.
+        let header = cookie_header(&synthetic_session("us"));
+        assert!(header.contains("x-acbus="), "got: {header}");
+        assert!(header.contains("at-acbus="), "got: {header}");
+        assert!(header.contains("ubid-acbus="), "got: {header}");
+        assert!(!header.contains("x-acbcom"), "got: {header}");
+    }
 
     #[test]
     fn auth_error_logs_supported_recovery_guidance_only_for_401() {

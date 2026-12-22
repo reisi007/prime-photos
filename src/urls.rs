@@ -35,6 +35,23 @@ pub(crate) fn marketplace_domain(country: &str) -> String {
     }
 }
 
+/// Amazon's cookie-name suffix for the marketplace session cookies
+/// (`x-acb<cc>`, `at-acb<cc>`, `ubid-acb<cc>`, …).
+///
+/// The suffix is the marketplace's **country code**, not its domain: a US
+/// session uses `x-acbus` (not `x-acbcom`), and multi-label domains such as
+/// `co.uk` or `com.au` never appear in a cookie name. So this deliberately is
+/// *not* [`marketplace_domain`]. The only collapse is `at`/`ch` → `de`:
+/// Austria and Switzerland sign in on the shared `amazon.de` marketplace, and
+/// its token endpoint mints `x-acbde`/`at-acbde`/`ubid-acbde`
+/// (`docs/original/SPEC_LOGIN.md` § 4.8).
+pub(crate) fn cookie_suffix(country: &str) -> &str {
+    match country {
+        "at" | "ch" => "de",
+        other => other,
+    }
+}
+
 /// `photos/auth/token` endpoint (auth-token renewal for content uploads).
 pub(crate) fn auth_token_url(country: &str) -> String {
     format!(
@@ -420,6 +437,17 @@ mod tests {
         assert_eq!(marketplace_domain("it"), "it");
         assert_eq!(marketplace_domain("es"), "es");
         assert_eq!(marketplace_domain("ca"), "ca");
+    }
+
+    #[test]
+    fn cookie_suffix_is_the_marketplace_country_not_the_domain() {
+        // at/ch share amazon.de, whose cookies are `x-acbde`/….
+        assert_eq!(cookie_suffix("de"), "de");
+        assert_eq!(cookie_suffix("at"), "de");
+        assert_eq!(cookie_suffix("ch"), "de");
+        // The domain is not the cookie suffix: amazon.com uses `x-acbus`.
+        assert_eq!(cookie_suffix("us"), "us");
+        assert_eq!(marketplace_domain("us"), "com");
     }
 
     #[test]
