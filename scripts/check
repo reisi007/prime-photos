@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Developer gate (manual, offline): Python unit tests + one post-build target GC.
+#
+# Docs: docs/dev/TARGET_GC.md, docs/dev/BUILD.md ("Target-GC").
+# This gate never starts the app, never touches release/ or CI workflows, and
+# never runs on a schedule. GC runs once in the EXIT trap with --dry-run when
+# TARGET_GC_DRY_RUN=1; its status never masks this gate's own exit code.
+
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+cd "$REPO_ROOT"
+
+target_gc_exit() {
+  local check_status=$?
+  local gc_status=0
+  if [ "${TARGET_GC_DRY_RUN:-0}" = "1" ]; then
+    python3 scripts/target-gc.py --dry-run || gc_status=$?
+  else
+    python3 scripts/target-gc.py || gc_status=$?
+  fi
+  if [ "$gc_status" -ne 0 ]; then
+    printf 'scripts/check: target-gc exited with %d (check status %d)\n' \
+      "$gc_status" "$check_status" >&2
+  fi
+  exit "$check_status"
+}
+trap target_gc_exit EXIT
+
+python3 -m unittest test_config_update.py
+python3 scripts/test_target_gc.py
