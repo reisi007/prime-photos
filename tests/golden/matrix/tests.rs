@@ -1,4 +1,7 @@
-use super::{parse_matrix_array, parse_matrix_scalar, trim_shell_hspace, validate_matrix_fragment};
+use super::{
+    parse_matrix_array, parse_matrix_scalar, safe_matrix_value, trim_shell_hspace,
+    validate_matrix_fragment,
+};
 use std::path::Path;
 use tear_pbt::prelude::*;
 
@@ -191,9 +194,26 @@ fn scene_array_separator_matches_shell_whitespace() {
         let mut failures = Vec::new();
         let accepted = validate_matrix_fragment(&content, Path::new(MATRIX_PATH), &mut failures);
 
-        prop_assert_eq!(accepted, matches!(separator, ' ' | '\t'));
+        // Only space/tab separate tokens. A safe token character (the
+        // counterexample 'a' from the 2026-12-26 CI flake) does not
+        // separate either: it becomes part of the single accepted scene
+        // token `alpha<separator>beta`. Anything else is rejected.
+        let expected_tokens = if matches!(separator, ' ' | '\t') {
+            Some(vec!["alpha".to_owned(), "beta".to_owned()])
+        } else if safe_matrix_value(&separator.to_string()) {
+            Some(vec![format!("alpha{separator}beta")])
+        } else {
+            None
+        };
+        prop_assert_eq!(accepted, expected_tokens.is_some());
+
+        let mut failures = Vec::new();
+        let parsed =
+            parse_matrix_array(&content, "UI_SCENES", Path::new(MATRIX_PATH), &mut failures);
+        prop_assert_eq!(parsed, expected_tokens);
     })
     .example('\u{00a0}')
+    .example('a')
     .example(' ')
     .example('\t')
     .check();
