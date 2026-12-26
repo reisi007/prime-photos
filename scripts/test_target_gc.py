@@ -181,8 +181,21 @@ class TestScopeAllowlist(TargetGcFixture):
             ".rustc_info.json",
             ".cargo-lock",
         ]
-        paths = [self.artifact(rel) for rel in protected]
+        paths = []
+        for rel in protected:
+            if rel == "CACHEDIR.TAG":
+                # Must keep Cargo's signature, or target validation refuses
+                # the whole run and this test proves nothing about the scope.
+                paths.append(self.write(
+                    self.target / rel,
+                    content=f"Signature: {GC.CACHEDIR_SIGNATURE}\n".encode(),
+                ))
+            elif rel == ".rustc_info.json":
+                paths.append(self.write(self.target / rel, content=b"{}\n"))
+            else:
+                paths.append(self.artifact(rel))
         self.artifact("debug/deps/libstale.rlib", size=MIB)
+        self.assertTrue(GC.is_safe_target(str(self.target), str(self.checkout)))
         res = self.gc(max_bytes=0, min_age_s=0)
         self.assertGreater(res.freed_bytes, 0)
         for p in paths:
@@ -383,8 +396,20 @@ class TestActiveBuildGuard(TargetGcFixture):
         self.assertTrue(GC.build_running("", windows=False))
         self.assertTrue(GC.build_running("not a ps line\n", windows=False))
         self.artifact("debug/deps/libstale.rlib", size=MIB)
+        # ps_output=None makes gc() consult read_process_list(); the fixture's
+        # default CLEAN_PS would bypass the patched reader entirely.
         with mock.patch.object(GC, "read_process_list", return_value=None):
-            self.assertEqual(self.gc().freed_bytes, 0)
+            res = GC.gc(
+                str(self.target),
+                max_bytes=0,
+                min_age_s=DAY,
+                dry_run=False,
+                now=self.now,
+                ps_output=None,
+                checkout_root=str(self.checkout),
+                log_fn=lambda _m: None,
+            )
+        self.assertEqual(res.freed_bytes, 0)
         self.assertTrue((self.target / "debug" / "deps" / "libstale.rlib").exists())
 
 

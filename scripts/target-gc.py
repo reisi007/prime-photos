@@ -20,9 +20,12 @@ evidence, so GC only considers regular files inside validated Cargo profile
 subtrees:
 
     <target>/<profile>/{deps,build,incremental,.fingerprint,examples,native,*.dSYM}/**
-    <target>/<profile>/*.{d,rlib,rmeta,so,dylib,dll,a,pdb,lib,o,bc,wasm,exe}
-    <target>/<profile>/<binary-without-extension>
+    <target>/<profile>/*.{d,rlib,rmeta,so,dylib,dll,a,pdb,lib,o,bc,wasm}
     <target>/<triple>/<profile>/… (same layout)
+
+The Prime Photos executables at a profile root (`prime-photos`,
+`prime-photos.exe`) are protected outputs, not disposable artefacts, and are
+never evicted; extensionless profile-root files are likewise out of scope.
 
 Profiles are `debug`, `release` plus every `[profile.<name>]` declared in
 Cargo.toml (e.g. `dev-fulldebug`). Profile directories must contain real
@@ -120,6 +123,9 @@ PROTECTED_ROOT_NAMES = frozenset({
 PROTECTED_FILENAMES = frozenset({
     "CACHEDIR.TAG", ".rustc_info.json", ".cargo-lock", LOCK_NAME,
 })
+# Prime Photos' own executables at a profile root are protected outputs
+# (used directly by packaging/smoke flows), whatever their suffix.
+PROTECTED_PROFILE_ROOT_FILES = frozenset({"prime-photos", "prime-photos.exe"})
 ARTIFACT_SUFFIXES = frozenset({
     ".d", ".rlib", ".rmeta", ".so", ".dylib", ".dll", ".a", ".pdb",
     ".lib", ".o", ".bc", ".wasm", ".exe",
@@ -363,10 +369,14 @@ def is_disposable_file(parts: tuple[str, ...], profiles: frozenset[str]) -> bool
     idx = profile_index(parts, profiles)
     if idx is None:
         return False
-    if len(parts) == idx + 1:  # file directly in <profile>/
+    if len(parts) == idx + 1:
+        return False  # the profile directory itself, never a file
+    if len(parts) == idx + 2:  # file directly in <profile>/
         name = parts[-1]
+        if name in PROTECTED_PROFILE_ROOT_FILES:
+            return False
         _, ext = os.path.splitext(name)
-        return ext == "" or ext in ARTIFACT_SUFFIXES
+        return ext in ARTIFACT_SUFFIXES
     return scope_dir_ok(parts, profiles)
 
 

@@ -24,9 +24,14 @@ GC betrachtet ausschließlich reguläre Dateien in validierten Cargo-Profilbäum
 
 ```text
 <target>/<profile>/{deps,build,incremental,.fingerprint,examples,native,*.dSYM}/**
-<target>/<profile>/<Binary>.{d,rlib,rmeta,so,dylib,dll,a,pdb,lib,o,bc,wasm,exe}
+<target>/<profile>/<Binary>.{d,rlib,rmeta,so,dylib,dll,a,pdb,lib,o,bc,wasm}
 <target>/<triple>/<profile>/… (gleiches Layout)
 ```
+
+Die Prime-Photos-Executables an der Profilwurzel (`prime-photos`,
+`prime-photos.exe`, auch unter einem Target-Triple) sind geschützte Outputs
+und werden nie entsorgt; extensionslose Dateien an der Profilwurzel sind
+ebenfalls außerhalb des Scopes.
 
 Profile sind `debug`, `release` plus alle in `Cargo.toml` deklarierten
 `[profile.<name>]` (hier `dev-fulldebug`). Ein Profilverzeichnis muss echte
