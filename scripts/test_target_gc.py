@@ -177,6 +177,12 @@ class TestScopeAllowlist(TargetGcFixture):
             "release/prime-photos",
             "release/prime-photos.exe",
             "aarch64-apple-darwin/release/prime-photos",
+            "aarch64-apple-darwin/release/prime-photos.exe",
+            "dev-fulldebug/prime-photos",
+            # Non-Prime executables at a profile root are likewise out of
+            # scope (no ".exe" in the disposable suffix allowlist).
+            "debug/other.exe",
+            "release/other-tool.exe",
             "CACHEDIR.TAG",
             ".rustc_info.json",
             ".cargo-lock",

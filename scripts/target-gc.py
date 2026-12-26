@@ -126,9 +126,13 @@ PROTECTED_FILENAMES = frozenset({
 # Prime Photos' own executables at a profile root are protected outputs
 # (used directly by packaging/smoke flows), whatever their suffix.
 PROTECTED_PROFILE_ROOT_FILES = frozenset({"prime-photos", "prime-photos.exe"})
+# Disposable suffixes for files directly in <profile>/. ".exe" is NOT in
+# this set: executables at the profile root stay out of scope (like
+# extensionless binaries), so the allowlist cannot evict any binary that
+# a packaging or smoke flow might still use.
 ARTIFACT_SUFFIXES = frozenset({
     ".d", ".rlib", ".rmeta", ".so", ".dylib", ".dll", ".a", ".pdb",
-    ".lib", ".o", ".bc", ".wasm", ".exe",
+    ".lib", ".o", ".bc", ".wasm",
 })
 TRIPLE_RE = re.compile(r"^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_.-]+$")
 PROFILE_HEADER_RE = re.compile(r"^\s*\[profile\.([A-Za-z0-9_-]+)\]", re.MULTILINE)
