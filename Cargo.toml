@@ -71,7 +71,7 @@ tear-pbt = { git = "https://github.com/anomalyco/tear" }
 # = false` drops the text/font and raster-image stacks (the sources have no
 # text and no embedded images). Build-time only — the shipped binary carries no
 # resvg code and no SVG parsing, just the embedded PNG bytes.
-resvg = { version = "0.50", default-features = false }
+resvg = { version = "0.51", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
