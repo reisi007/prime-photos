@@ -394,7 +394,14 @@ class TestActiveBuildGuard(TargetGcFixture):
     def test_windows_tasklist_detection_and_fail_closed(self) -> None:
         self.assertTrue(GC.build_running('"cargo.exe","1234","Console","1","50,000 K"\n', windows=True))
         self.assertTrue(GC.build_running('"rustc.exe","1235","Console","1","50,000 K"\n', windows=True))
+        # cargo-<plugin>.exe subcommand binaries run as separate processes
+        # on Windows; the Unix guard already treats cargo-* as a build.
+        self.assertTrue(GC.build_running('"cargo-nextest.exe","1237","Console","1","50,000 K"\n', windows=True))
+        self.assertTrue(GC.build_running('"cargo-watch.exe","1238","Console","1","50,000 K"\n', windows=True))
+        self.assertTrue(GC.build_running('"CARGO-EXPAND.EXE","1239","Console","1","50,000 K"\n', windows=True))
         self.assertFalse(GC.build_running('"python.exe","1236","Console","1","50,000 K"\n', windows=True))
+        self.assertFalse(GC.build_running('"mycargo.exe","1240","Console","1","50,000 K"\n', windows=True))
+        self.assertFalse(GC.build_running('"prime-photos.exe","1241","Console","1","50,000 K"\n', windows=True))
         self.assertTrue(GC.build_running("", windows=True))
         self.assertTrue(GC.build_running('"unclosed\n', windows=True))
 

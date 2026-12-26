@@ -538,7 +538,12 @@ def is_build_process(args: str) -> bool:
 
 
 def windows_build_running(tasklist_output: str) -> bool:
-    """Detect cargo.exe/rustc.exe/… image names in tasklist CSV rows."""
+    """Detect cargo.exe/rustc.exe/… image names in tasklist CSV rows.
+
+    Any ``cargo-<plugin>.exe`` image counts too (cargo-nextest, cargo-watch,
+    custom subcommand binaries), matching the Unix guard's ``cargo-`` prefix
+    rule in ``_is_build_command``.
+    """
     if not tasklist_output.strip():
         return True  # fail closed
     try:
@@ -548,7 +553,7 @@ def windows_build_running(tasklist_output: str) -> bool:
                 continue
             saw_row = True
             image = os.path.basename(row[0].strip()).lower()
-            if image in WINDOWS_BUILD_COMMANDS:
+            if image in WINDOWS_BUILD_COMMANDS or image.startswith("cargo-"):
                 return True
         return not saw_row  # fail closed
     except csv.Error:
