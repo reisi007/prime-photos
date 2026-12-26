@@ -103,6 +103,11 @@ macOS `.app` bundle (ad-hoc signed by default; an identity only via `CODESIGN_ID
 ./packaging/make-app.sh  # -> target/dist/Prime Photos.app
 ```
 
+A manual developer gate bounds disposable Cargo build artefacts in `target/`
+without touching iconsets, golden/review evidence or release outputs:
+`./scripts/check` (or `python3 scripts/target-gc.py --dry-run` first).
+See [`docs/dev/TARGET_GC.md`](docs/dev/TARGET_GC.md) for the fail-closed policy.
+
 See [`packaging/README.md`](packaging/README.md) for details.
 
 ## Configuration paths

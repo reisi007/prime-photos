@@ -48,6 +48,7 @@ Wire-Protokoll unserer Upload-Engine (cookie-basierter Weg).
 Dokumentation unserer Codebase und Entwicklungsprozesse.
 
 - [BUILD.md](dev/BUILD.md) — Build & Run (Plattformen, Abhängigkeiten, Konfigurationspfade).
+- [TARGET_GC.md](dev/TARGET_GC.md) — Fail-Closed-Cargo-`target/`-GC (Scope, Schutz, Developer-Gate).
 - [SETUP.md](dev/SETUP.md) — Werkzeuge auf der Entwicklermaschine (PATH, ilspycmd, macOS-/Bild-Tools).
 - [RELEASE.md](dev/RELEASE.md) — Release-Prozess, Artefakte, Signierung, Verifikation.
 - [I18N.md](dev/I18N.md) — Internationalisierung (Sprachschicht, Locale-Default).

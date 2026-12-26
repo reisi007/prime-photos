@@ -239,6 +239,24 @@ zusätzlicher GTK-Integrationstest ist hier aber nicht durchgeführt (§7).
 
 ---
 
+## 5.1 Target-GC (Developer-Gate, manuell)
+
+`target/` sammelt über Feature-Kombinationen, Profile und Target-Triples hinweg
+viele GiB an Cargo-Artefakten an. `scripts/check` ist der dokumentierte,
+manuell aufgerufene Developer-Gate (Python-Unit-Tests + ein GC-Lauf im
+EXIT-Trap); er startet keine App und ändert keinen Release-Zustand:
+
+```sh
+./scripts/check                       # Tests + Target-GC (5 GiB / 1 Tag)
+TARGET_GC_DRY_RUN=1 ./scripts/check   # Target-GC nur als Dry-Run
+python3 scripts/target-gc.py --dry-run
+```
+
+Der GC ist strikt auf entsorgbare Cargo-Profilbäume begrenzt und schützt
+Iconsets, Golden-/Review-Belege sowie Release-Outputs ausdrücklich; Details,
+Policy und Fail-Closed-Guards stehen in **[`TARGET_GC.md`](TARGET_GC.md)**.
+Es gibt keinen täglichen oder CI-/Release-Sweep.
+
 ## 6. Konfigurationspfade
 
 `src/config.rs` (`Config::get_config_path`) legt den Pfad als
