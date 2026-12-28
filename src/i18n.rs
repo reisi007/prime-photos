@@ -358,6 +358,7 @@ const EN: &[(&str, &str)] = &[
     ),
     ("Entfernen", "Remove"),
     ("Erneut versuchen", "Try again"),
+    ("Fortsetzen", "Resume"),
     (
         "Fotos zum Hochladen per Drag & Drop verschieben",
         "Drag and drop photos here to upload",
@@ -731,6 +732,7 @@ mod tests {
             ),
             ("Entfernen", "Remove"),
             ("Erneut versuchen", "Try again"),
+            ("Fortsetzen", "Resume"),
             (
                 "Fotos zum Hochladen per Drag & Drop verschieben",
                 "Drag and drop photos here to upload",

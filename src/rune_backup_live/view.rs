@@ -11,8 +11,8 @@ use crate::upload::{FileState, calculate_pct};
 use rune::tok;
 use rune::{Cx, El, FileDialogOptions, FileDialogResult, LiveRegion, ScrollSpec, Tx, col, el, row, text};
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;
+#[cfg(test)] mod tests_one_time;
 mod sidebar;
 
 pub(super) fn live_view(state: &LiveState, cx: &mut Cx<LiveState>) -> El {

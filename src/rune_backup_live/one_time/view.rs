@@ -130,6 +130,17 @@ pub(in crate::rune_backup_live) fn backup_row(
         );
     if !running {
         row = row.child(action_button(
+            "one-time-resume",
+            tr("Fortsetzen").to_owned(),
+            theme,
+            colors.primary_fill,
+            colors.primary_foreground,
+            |state: &mut LiveState, _| {
+                state.one_time_resume = true;
+                state.resume_one_time();
+            },
+        ));
+        row = row.child(action_button(
             "one-time-remove",
             tr("Entfernen").to_owned(),
             theme,

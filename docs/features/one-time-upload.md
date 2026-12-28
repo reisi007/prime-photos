@@ -45,6 +45,8 @@ and it is deleted as soon as the one-time part is complete.
   verbrennen.
 - „Entfernen" in der Zeile löscht Queue und Zeile, solange der Upload nicht
   läuft.
+- „Fortsetzen" in der Zeile setzt einen wartenden oder fehlgeschlagenen
+  Einmal-Lauf fort, sobald die Quelle wieder erreichbar ist.
 
 ## Decisions
 

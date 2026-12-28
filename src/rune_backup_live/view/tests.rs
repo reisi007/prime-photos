@@ -7,7 +7,7 @@ use rune::{Env, Runtime};
 use std::path::PathBuf;
 use std::time::Instant;
 
-fn production_runtime(state: LiveState) -> Runtime<LiveState> {
+pub(super) fn production_runtime(state: LiveState) -> Runtime<LiveState> {
     let mut runtime = Runtime::new(state, live_view, (1180.0, 1400.0), Env::new(false, 1.0));
     runtime.frame(0.0);
     runtime
@@ -56,7 +56,7 @@ fn signed_in_state() -> LiveState {
     state
 }
 
-fn one_time_state() -> LiveState {
+pub(super) fn one_time_state() -> LiveState {
     let mut state = signed_out_state();
     state.one_time = Some(BackupFolder {
         path: PathBuf::from("/synthetic/photos"),
@@ -238,23 +238,6 @@ fn status_and_one_time_row_join_the_eight_point_section_rhythm() {
     assert_eight_point_gap(&runtime, "route-status", "one-time-drop-target");
     assert_eight_point_gap(&runtime, "one-time-drop-target", "one-time-backup-row");
     assert_eight_point_gap(&runtime, "one-time-backup-row", "upload-progress");
-}
-
-#[test]
-fn one_time_remove_action_is_offered_only_while_the_upload_is_not_running() {
-    let runtime = production_runtime(one_time_state());
-    assert!(runtime.find("one-time-remove").is_some());
-
-    let running = one_time_state();
-    {
-        let mut upload = running.upload.lock().unwrap();
-        upload.active = true;
-        upload.folder_total = std::collections::HashMap::from([(ONE_TIME_IDX, 2)]);
-        upload.folder_done = std::collections::HashMap::from([(ONE_TIME_IDX, 1)]);
-    }
-    let runtime = production_runtime(running);
-    assert!(runtime.find("one-time-backup-row").is_some());
-    assert!(runtime.find("one-time-remove").is_none());
 }
 
 #[test]
