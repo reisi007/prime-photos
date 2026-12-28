@@ -73,8 +73,8 @@ Version links = Anforderung aus `Cargo.toml`, in Klammern = aufgelöste Version 
 | Crate | Version | Rolle | System-Relevanz |
 |---|---|---|---|
 | `rune` | Git-Revision `c92e462` | GUI (Fenster, Rendering, Widgets) | Linux-Systempakete für Runes Fenster-/Render-Backend sind hier nicht dokumentiert (nicht verifiziert) |
-| `wry` | 0.57.0 (0.57.0) | eingebettetes Login-WebView | Linux: WebKitGTK 4.1 + GTK3; Windows: WebView2; macOS: systemeigenes WebKit |
-| `tray-icon` | 0.26 (0.26.1) | Tray-/Menüleisten-Icon (`src/tray.rs`, `mod tray` in `src/main.rs`) | Linux: GTK3 + AppIndicator-Bibliothek (siehe §5) |
+| `wry` | 0.58.2 (0.58.2) | eingebettetes Login-WebView | Linux: WebKitGTK 4.1 + GTK3; Windows: WebView2; macOS: systemeigenes WebKit |
+| `tray-icon` | 0.29 (0.29.0) | Tray-/Menüleisten-Icon (`src/tray.rs`, `mod tray` in `src/main.rs`) | Linux: GTK3 + AppIndicator-Bibliothek (siehe §5) |
 | `notify-rust` | 4.18 (4.18.2) | Desktop-Benachrichtigungen (`src/notify.rs`) | macOS: `mac-notification-sys`; Windows: `tauri-winrt-notification`; Linux: D-Bus über `zbus` (reines Rust) |
 | `rusqlite` | 0.40.2 (0.40.2), **Feature `bundled`** | persistenter Dedup-Index (`src/dedup.rs`) | **C-Compiler nötig**: `bundled` übersetzt SQLite aus mitgelieferten Quellen |
 | `reqwest` | 0.12.15 (0.12.28), Feature `json` | Upload-API | TLS über `native-tls` (siehe §2.2) |
@@ -316,9 +316,9 @@ Aufgelöster Graph (`cargo tree`, lokal): `native-tls`/`openssl`/`schannel`/`sec
 
 Crate-Doku / Repo-README:
 
-- `wry` 0.57.0 — <https://docs.rs/wry/0.57.0/wry/> (Platform Considerations: Linux/WebKitGTK,
+- `wry` 0.58.2 — <https://docs.rs/wry/0.58.2/wry/> (Platform Considerations: Linux/WebKitGTK,
   Deps-Zeilen Arch/Debian/Fedora; macOS „WebKit is native"; Windows/WebView2)
-- `tray-icon` 0.26.1 — <https://docs.rs/crate/tray-icon/0.26.1> (Linux/BSD-Deps, Default-Feature
+- `tray-icon` 0.29.0 — <https://docs.rs/crate/tray-icon/0.29.0> (Linux/BSD-Deps, Default-Feature
   `libappindicator` vs. `ksni`)
 - `rusqlite` 0.40.2 — <https://docs.rs/crate/rusqlite/0.40.2> (`bundled` nutzt `cc`, mitgeliefertes
   SQLite; Windows-Empfehlung)
