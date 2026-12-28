@@ -39,9 +39,9 @@ futures = "0.3"
 toml = "0.8.20"
 walkdir = "2.5.0"
 image = "0.25"
-wry = "0.57.0"
+wry = "0.58.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-tray-icon = "0.26"
+tray-icon = "0.29"
 unicode-normalization = "0.1.25"
 # Device login flow (`src/auth.rs`): `sha2` + `base64` build the PKCE S256
 # challenge, `rand` supplies the verifier / device-serial entropy, `keyring`

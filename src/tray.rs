@@ -92,10 +92,12 @@ pub(crate) fn build(theme: Theme, wakeup: WakeupCallback) -> Option<Tray> {
     // Wake the UI when a menu entry is activated. See the module docs for why
     // the event is queued here instead of read from `MenuEvent::receiver()`.
     let menu_wakeup = wakeup.clone();
-    tray_icon::menu::MenuEvent::set_event_handler(Some(move |ev: tray_icon::menu::MenuEvent| {
-        PENDING.lock().unwrap().push(ev);
-        menu_wakeup();
-    }));
+    tray_icon::menu::MenuEvent::set_event_handler(Some(Arc::new(
+        move |ev: tray_icon::menu::MenuEvent| {
+            PENDING.lock().unwrap().push(ev);
+            menu_wakeup();
+        },
+    )));
     // Wake the UI on tray-icon interaction (click/enter/leave…).
     tray_icon::TrayIconEvent::set_event_handler(Some(move |_| wakeup()));
 
