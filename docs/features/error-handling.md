@@ -19,6 +19,36 @@ appear in the visible UI. They go to the log (`log::warn!`) instead.
   Finder, no visible feedback. The **only** allowed interaction with "empty"
   space is **drag & drop** of images.
 
+## Desktop log retention
+
+The file sink writes the same accepted records as the existing stderr
+logger (default `warn`, overridable with `RUST_LOG`). The fixed application
+log names in the platform configuration directory's `prime_photos/`
+subdirectory are `prime-photos.log` (current) and `prime-photos.log.1`
+(previous). Each is limited to 10 MiB: normal retained log contents total
+at most 20 MiB. Before a whole record would exceed the current file's
+limit, the previous archive is replaced by the current file. Oversized
+individual records are truncated with a marker on a UTF-8 boundary.
+
+The first launch after upgrading from append-only logging keeps a
+bounded suffix of recent complete lines from an oversized existing log,
+not the full historical log. A persistent empty `prime-photos.log.lock`
+holds an OS file lock during the process's lifetime; a concurrent launch
+cannot rotate or append to the same logs even before the app's separate
+single-instance guard. If the lease, file, retention or write fails,
+stderr logging remains available. A failed oversized-history migration
+may lose old diagnostic entries; it never touches photos, configuration,
+deduplication data, or any unrelated path. Existing symlinks/non-regular
+log paths are refused (Unix also refuses hard links). The cap applies to
+this version's cooperating writers; stop older versions before upgrading
+and do not externally write to these app-owned files.
+
+There is no new log content, network upload or change to the credentials
+policy. Logs are local technical diagnostics, can contain sensitive
+context already logged by the application and should be reviewed before
+sharing. New files are created with owner-only permissions on Unix;
+existing file permissions are otherwise unchanged.
+
 ## 401 / expired session
 
 - **Soll-Vertrag (Issue #6):** use the stored **device-flow refresh token** for

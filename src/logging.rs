@@ -9,12 +9,15 @@
 //!
 //! 1. the finished `env_logger::Logger` (stderr / `RUST_LOG`),
 //! 2. a log **file** `<config dir>/prime-photos.log`, alongside
-//!    `config.toml`/`dedup.sqlite3`, opened in append mode.
+//!    `config.toml`/`dedup.sqlite3`, bounded to 10 MiB plus one 10 MiB archive.
 //!
 //! It honours `RUST_LOG` but defaults to `warn`, which is the level of the
 //! existing calls. Neither `init` nor a log write ever panics: if the file
 //! cannot be opened, only the stderr branch stays active.
 
+mod rotation;
+
+use rotation::RotatingLog;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -46,13 +49,13 @@ impl Log for DualLogger {
             if let Ok(mut writer) = sink.lock() {
                 let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
                 // A failed file write must never panic — it is dropped.
-                let _ = writeln!(
-                    writer,
-                    "{timestamp} {:<5} {}: {}",
+                let line = format!(
+                    "{timestamp} {:<5} {}: {}\n",
                     record.level(),
                     record.target(),
                     record.args()
                 );
+                let _ = writer.write_all(line.as_bytes());
             }
         }
     }
@@ -95,17 +98,15 @@ fn log_path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("prime_photos").join("prime-photos.log"))
 }
 
-/// Append-mode file sink; `None` on any error (missing dir, no permission, …).
+const LOG_FILE_LIMIT: usize = 10 * 1024 * 1024;
+
+/// Bounded append-mode file sink; `None` on error or a competing launch.
 fn open_log_file() -> Option<Mutex<Box<dyn Write + Send>>> {
     let path = log_path()?;
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent).ok()?;
     }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok()?;
+    let file = RotatingLog::open(path, LOG_FILE_LIMIT).ok()?;
     Some(Mutex::new(Box::new(file)))
 }
 
