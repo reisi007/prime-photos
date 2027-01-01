@@ -1,0 +1,11 @@
+Package {
+    name: "prime_transport_fixture"
+    version: "0.1.0"
+    caps: [.Fs, .Random]
+    deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true, caps: [.Random] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+    ]
+}

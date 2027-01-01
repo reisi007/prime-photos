@@ -1,0 +1,61 @@
+namespace prime_scan
+
+// No host capabilities. Deterministic service provider selected at test root;
+// application code consumes only BackupProvider, not this implementation.
+priv layer FixtureBackupProvider: BackupProvider {
+    fn submit(id: u64, _bytes: u64, attempt: u64) -> TransferOutcome {
+        match id {
+            1 => .Stored { receipt: "fixture-one" }
+            2 => if attempt == 1 { .RetryableBeforeSend } else { .Stored { receipt: "fixture-two" } }
+            3 => .Rejected
+            4 => .Uncertain
+            5 => .NameConflict
+            6 => .RetryableBeforeSend
+            7 => .Stored { receipt: "" }
+            8 => .AlreadyPresent { receipt: "fixture-existing" }
+            _ => .Rejected
+        }
+    }
+}
+
+test "fixture transfer plan distinguishes outcomes and only retries proven not-sent items" {
+    provide { FixtureBackupProvider } {
+        let plan = TransferPlan {}
+        for id in 1..=8u64 { assert add_transfer(mut plan, id, 100) }
+        assert !add_transfer(mut plan, 1, 200)
+        assert !add_transfer(mut plan, 0, 100)
+        // Initial pass reaches all items before any second attempt.
+        for _ in 0..8u64 { assert transfer_step(mut plan, .Running) }
+        assert plan.items[1].attempts == 1
+        assert plan.items[5].attempts == 1
+        assert transfer_counts(plan).pending == 2
+        assert transfer_step(mut plan, .Running)
+        assert transfer_step(mut plan, .Running)
+        assert !transfer_step(mut plan, .Running)
+        let c = transfer_counts(plan)
+        assert c.pending == 0
+        assert c.uploaded == 2
+        assert c.present == 1
+        assert c.needs_decision == 1
+        assert c.failed == 2
+        assert c.uncertain == 2
+        assert c.uploaded + c.present + c.needs_decision + c.failed + c.uncertain == 8
+        assert plan.items[1].attempts == 2 && plan.items[5].attempts == 2
+        assert plan.items[3].attempts == 1 && plan.items[6].attempts == 1
+        assert plan.items[3].status is .Uncertain
+        assert plan.items[6].status is .Uncertain
+    }
+}
+
+test "paused cancelled and completed plans make no progress" {
+    provide { FixtureBackupProvider } {
+        let plan = TransferPlan {}
+        assert add_transfer(mut plan, 1, 100)
+        assert !transfer_step(mut plan, .Paused)
+        assert !transfer_step(mut plan, .Cancelled)
+        assert plan.items[0].attempts == 0 && plan.items[0].status is .Pending
+        assert transfer_step(mut plan, .Running)
+        assert !transfer_step(mut plan, .Running)
+        assert plan.items[0].attempts == 1
+    }
+}

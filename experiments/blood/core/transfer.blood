@@ -1,0 +1,114 @@
+namespace prime_scan
+
+pub const MAX_TRANSFER_ITEMS: u64 = 10000
+
+@derive(Eq)
+pub enum TransferOutcome {
+    Stored { receipt: str }
+    AlreadyPresent { receipt: str }
+    RetryableBeforeSend
+    NameConflict
+    Rejected
+    Uncertain
+}
+
+// Adapter-specific source and destination resolution is deliberately not exposed
+// here. An ID refers to a job already prepared in the authenticated adapter's
+// own scoped mapping. This interface cannot accept an arbitrary URL or token.
+pub service BackupProvider {
+    fn submit(id: u64, bytes: u64, attempt: u64) -> TransferOutcome
+}
+
+@derive(Eq)
+pub enum TransferStatus {
+    Pending
+    RetryPending
+    Uploaded { receipt: str }
+    Present { receipt: str }
+    NeedsDecision
+    Failed
+    Uncertain
+}
+
+pub struct TransferItem {
+    id: u64
+    bytes: u64
+    attempts: u64 = 0
+    status: TransferStatus = .Pending
+}
+
+pub struct TransferPlan {
+    items: Vec<TransferItem> = []
+}
+
+pub fn add_transfer(mut plan: TransferPlan, id: u64, bytes: u64) -> bool {
+    if id == 0 || plan.items.len() >= MAX_TRANSFER_ITEMS { return false }
+    for item in plan.items { if item.id == id { return false } }
+    plan.items.push(TransferItem { id, bytes })
+    true
+}
+
+fn next_transfer(plan: TransferPlan) -> Option<u64> {
+    // Complete the initial pass before the single definite-not-sent retry pass.
+    for i in 0..plan.items.len() {
+        if plan.items[i].status is .Pending { return .Some(i) }
+    }
+    for i in 0..plan.items.len() {
+        if plan.items[i].status is .RetryPending { return .Some(i) }
+    }
+    .None
+}
+
+fn valid_receipt(receipt: str) -> bool {
+    !receipt.is_empty() && receipt.len() <= 256
+}
+
+// At most one explicit step. No internal loop, network, automatic scheduling,
+// credential retrieval or persistence. A production adapter must durably record
+// admission before submitting; interrupted/ambiguous sends need reconciliation.
+@derive(Copy, Eq)
+pub enum TransferMode { Running, Paused, Cancelled }
+
+pub fn transfer_step(mut plan: TransferPlan, mode: TransferMode) -> bool needs { BackupProvider } {
+    if mode != .Running { return false }
+    let .Some(i) = next_transfer(plan) else { return false }
+    let attempt = plan.items[i].attempts + 1
+    let id = plan.items[i].id
+    let count = plan.items[i].bytes
+    let outcome = BackupProvider.submit(id, count, attempt)
+    plan.items[i].attempts = attempt
+    plan.items[i].status = match move outcome {
+        .Stored { receipt } => if valid_receipt(receipt) { .Uploaded { receipt: move receipt } } else { .Uncertain }
+        .AlreadyPresent { receipt } => if valid_receipt(receipt) { .Present { receipt: move receipt } } else { .Uncertain }
+        .RetryableBeforeSend => if attempt < 2 { .RetryPending } else { .Failed }
+        .NameConflict => .NeedsDecision
+        .Rejected => .Failed
+        .Uncertain => .Uncertain
+    }
+    true
+}
+
+@derive(Copy)
+pub struct TransferCounts {
+    pending: u64 = 0
+    uploaded: u64 = 0
+    present: u64 = 0
+    needs_decision: u64 = 0
+    failed: u64 = 0
+    uncertain: u64 = 0
+}
+
+pub fn transfer_counts(plan: TransferPlan) -> TransferCounts {
+    let c = TransferCounts {}
+    for item in plan.items {
+        match item.status {
+            .Pending | .RetryPending => c.pending += 1
+            .Uploaded { .. } => c.uploaded += 1
+            .Present { .. } => c.present += 1
+            .NeedsDecision => c.needs_decision += 1
+            .Failed => c.failed += 1
+            .Uncertain => c.uncertain += 1
+        }
+    }
+    c
+}

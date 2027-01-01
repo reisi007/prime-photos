@@ -90,3 +90,39 @@ credentials, queue processing, background operation and platform tests exist.
 - Native CLI smoke passed on synthetic PNGs (originals unchanged).
 - Native CLI ELF: 176,160 bytes; native desktop ELF: 1,453,568 bytes.
 - Desktop window, actual display backend, macOS and Windows not verified.
+
+## Next backup slice: provider separation and TLS composition
+
+`core/transfer.blood` defines an explicit single-step transfer plan that consumes
+only the abstract `BackupProvider` service. Synthetic tests distinguish stored,
+already present, definite pre-send failure, conflict, definitive rejection, and
+uncertain outcomes. Only a definite pre-send failure can get the one deferred
+retry; uncertain results are not blindly submitted again. This is a domain
+fixture, not yet a durable transfer journal or a live upload adapter.
+
+`transport_fixture` is a separate, test-only workspace package with no executable
+entrypoint and no network capability. Application-like helpers depend only on
+`crypto.Crypto` and `tls.Tls`, and the test's composition root chooses the
+pinned official AWS-LC-backed providers. The fixture uses synthetic keys and
+an in-memory TLS exchange, not a real account or even a socket. The production
+CLI and desktop packages have no dependency on AWS-LC in this experiment.
+
+For an eventual authorized backup provider, keep the same pattern: use the
+abstract services in the domain/client module and choose the provider in one
+composition root. After the native Blood crypto/TLS backend has actually been
+audited and the upgrade tested, replace those providers, remove the AWS-LC
+manifest dependencies, refresh the lockfile and rebuild. Blood's AWS-LC wrapper
+itself is still unaudited; the underlying AWS-LC library is audited. See
+[Blood 0.0.30 cryptography and TLS](https://github.com/anomalyco/blood/blob/v0.0.30/README.md#cryptography-and-tls).
+
+Still required: durable admission/outcome journal, content identity and
+remote dedup, a real authorized provider and secure platform credentials,
+file-watcher/overflow reconciliation, background task lifecycle and actual
+native display/platform verification. No unaudited native TLS is activated.
+
+Verification of this slice on Linux x86_64: frozen check and lint (0 findings),
+18/18 native tests passed including the real AWS-LC HMAC and in-memory TLS test;
+a second frozen offline native run also passed 18/18. Native CLI PNG smoke
+passed; CLI and desktop binary sizes remain 176,160 and 1,453,568 bytes,
+respectively. This establishes that the AWS-LC test package does not increase
+these two entrypoint binaries; it is not evidence of a complete backup client.

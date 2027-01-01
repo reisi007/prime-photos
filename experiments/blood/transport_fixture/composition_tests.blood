@@ -1,0 +1,59 @@
+namespace prime_transport_fixture
+
+fn known_hmac() -> str needs { crypto.Crypto } fails { crypto.Error } {
+    let key: [u8; 20] = [0x0bu8; 20]
+    std.enc.hex_str(crypto.hmac.sha256(key, b"Hi There")?)
+}
+
+// The fixed synthetic CA and leaf keys are used only in this test, never a
+// credential/production trust root. No network service is requested.
+// Based on upstream MIT Blood v0.0.30 pkg/tls/awslc/awslc_tests.blood.
+fn local_fixture() -> bool needs { tls.Tls } fails { tls.Error, tls.ServerConfigError, tls.CertWriteError, tls.CertRejected } {
+    let ca_key: [u8; 32] = [0x11u8; 32]
+    let leaf_key: [u8; 32] = [0x22u8; 32]
+    let now = std.time.Timestamp { ns: 1800000000000000000 }
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: 1799913600000000000 }
+        not_after: std.time.Timestamp { ns: 1800086400000000000 }
+    }
+    let ca = tls.cert_ca_p256(tls.CertAuthority {
+        common_name: "Prime Photos fixture CA"
+        key: ca_key
+        serial: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]
+        validity
+    })?
+    let cert = tls.cert_leaf_p256("example.test", validity, ca.view_of(), ca_key, leaf_key, [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2])?
+    let trust = tls.TrustStore.new()
+    trust.insert_der(ca.view_of())?
+    let roots = std.sync.Shared.new<tls.TrustStore>(move trust)
+    defer std.sync.Shared.release<tls.TrustStore>(move roots)
+    let config = tls.ServerConfig {
+        identities: [tls.ServerIdentity { chain: [move cert], key: tls.ServerKey.p256(leaf_key)?, names: ["example.test"] }]
+        fallback: .Some(0)
+        alpn: ["h2"]
+    }
+    let server = tls.Tls.open_server(move config)?
+    defer tls.Tls.close_server(move server)
+    let server_conn = tls.Tls.accept(server, [0u8; 32])?
+    defer tls.Tls.close(move server_conn)
+    let client_conn = tls.Tls.open_client(.Dns { name: "example.test" }, roots, ["h2"], [], [], [0u8; 32], now)?
+    defer tls.Tls.close(move client_conn)
+    let c2s: Vec<u8> = []
+    let s2c: Vec<u8> = []
+    if !(tls.Tls.step(client_conn, mut s2c, mut c2s)? is .NeedMore) { return false }
+    if !(tls.Tls.step(server_conn, mut c2s, mut s2c)? is .NeedMore) { return false }
+    if !(tls.Tls.step(client_conn, mut s2c, mut c2s)? is .Established { peer: tls.PeerInfo { alpn: .Some("h2"), .. } }) { return false }
+    if !(tls.Tls.step(server_conn, mut c2s, mut s2c)? is .ServerEstablished { peer: tls.ServerPeer { alpn: .Some("h2"), .. } }) { return false }
+    if !tls.Tls.is_alive(client_conn) || !tls.Tls.is_alive(server_conn) { return false }
+    tls.Tls.seal(client_conn, b"ping", mut c2s)?
+    let plain: Vec<u8> = []
+    if !(tls.Tls.open_record(server_conn, mut c2s, mut plain, mut s2c)? is .Data) { return false }
+    plain.view_of() == b"ping"
+}
+
+test "central AWS-LC composition provides generic crypto and TLS with no network" {
+    provide { crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live } {
+        assert known_hmac()? == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        assert local_fixture()?
+    }
+}
