@@ -340,3 +340,65 @@ A differing existing SQLite selection is not overwritten (exit 4); unreadable
 state returns 1. Normal startup refuses an unadopted selection. For local
 migration tests use a consistent SQLite backup copy, not a live database or
 an arbitrary symlink. No production migration is performed here.
+
+### macOS side-by-side test bundle
+
+Install the official pinned Blood 0.0.30 release for Apple Silicon; verify
+the published archive SHA-256 before extraction and put the directory
+containing `blood` on PATH. Check `blood --version` and the Xcode Command
+Line Tools requirements above. From this experiment directory run
+`blood pkg fetch`, then `blood --frozen check`,
+`blood --frozen test --engine native`, and
+`bash packaging/make-macos-app.sh`. The latter creates a separately named,
+ad-hoc-signed experimental bundle under `target/`, without installing it,
+starting it, or overwriting another bundle. It is not notarized. The
+macOS packaging and real window are not tested in this Linux environment.
+Use the repo's Tart VM procedure for agent-driven native UI checks.
+
+The original Rust app remains the working backup application. This
+experiment is suitable for local UI/state testing; do not replace the only
+working backup app or enable unattended uploads on the basis of these
+local-only checks. Keep the original application and a consistent backup
+of its state for rollback.
+
+### Use original-format settings in the isolated app
+
+The native app can now use explicit, **sanitized backup copies** of the
+Rust-format `config.toml` and `folders.toml` as its authoritative settings
+files. It does not open the original live profile, read credentials, or
+automatically copy any files. Normally the original profile is under
+`~/Library/Application Support/prime_photos` on macOS (see the Rust build
+documentation for other platforms).
+
+1. Quit the experiment if it is running. Keep the existing Rust app and
+   profile backed up and unchanged. Obtain consistent standalone copies
+   of the two TOML settings files; remove any historical authentication
+   fields from the copies before use. If you also want the previous SQLite
+   history, use a consistent SQLite backup copy from the closed Rust app,
+   not a live database or symlink.
+2. With the new experimental native binary, run
+   `target/prime-desktop --print-experiment-state-dir` to print its isolated
+   state directory (for the macOS bundle executable use
+   `target/Prime Photos Blood Experiment.app/Contents/MacOS/prime-desktop`).
+   Create that directory if necessary and place the explicitly selected
+   copies inside it as `config.toml`, `folders.toml`, and optionally
+   `dedup.sqlite3`. Never overwrite an existing experimental state file
+   without a backup and explicit decision.
+3. If an earlier experimental JSON selection exists, run
+   `--adopt-json-queue` first using the same binary. A conflicting SQLite
+   selection is retained and refuses adoption. Then run
+   `--activate-toml-copies`. The app validates both copies and atomically
+   marks TOML as the authoritative settings mode. Re-running activation
+   is safe; it will never silently revert to JSON. The old experimental
+   JSON remains unchanged.
+4. Start the new application for a **local-only** test. Pause, language,
+   targets, enabled/dedup/conflict options and one-time SQLite queue are
+   integrated. Unrecognized settings and unrelated TOML text stay
+   intact; explicitly removing a target removes its own stanza. Other
+   settings retain their values but may not have runtime effects.
+   Video/mixed-content targets remain visible but are not scanned or
+   watched. No Amazon login or upload is implemented, and no background
+   sync is started automatically.
+
+For rollback, quit the experiment and start the original Rust app from
+its unchanged profile. The experiment files and marker are separate.

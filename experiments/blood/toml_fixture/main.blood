@@ -172,3 +172,39 @@ test "malformed or wrongly typed settings fail rather than assume defaults" {
     let bad6: Option<FoldersView> = try read_folders("[[folders]]\npath='/synthetic/a'\nstatus='unknown'")
     assert bad6 is .None
 }
+
+pub fn read_nonsecret_config(text: str) -> ConfigView fails { toml.Error, CompatError } {
+    let doc = toml.parse_with(text,.V1_0)?
+    for key in ["session_id","cookie_x_acb","cookie_at_acb","cookie_ubid_acb","cookie_x_amz_access_token"] {
+        if doc.get(key).is_some() { fail CompatError.InvalidField }
+    }
+    read_config(text)?
+}
+fn boolean_text(v: bool) -> str { if v { "true" } else { "false" } }
+pub fn edit_config_known(text: str, pause: Option<bool>, lang: Option<str>) -> str fails { toml.EditError } {
+    let out = text.clone()
+    if pause is .Some(value) { out = toml.set_value_with(out,"paused",boolean_text(value),.V1_0)? }
+    if lang is .Some(value) { out = toml.set_string_with(out,"language",value,.V1_0)? }
+    out
+}
+pub fn edit_folder_known(text: str,index: u64,enabled: Option<bool>,dedup: Option<bool>,policy: Option<str>) -> str fails { toml.EditError } {
+    let out = text.clone()
+    if enabled is .Some(value) { out = toml.set_value_with(out,"folders[${index}].enabled",boolean_text(value),.V1_0)? }
+    if dedup is .Some(value) { out = toml.set_value_with(out,"folders[${index}].dedup",boolean_text(value),.V1_0)? }
+    if policy is .Some(value) { out = toml.set_string_with(out,"folders[${index}].conflict_resolution",value,.V1_0)? }
+    out
+}
+pub fn remove_folder_known(text: str,index: u64) -> str fails { toml.EditError } {
+    toml.delete_path_with(text,"folders[${index}]",false,.V1_0)?
+}
+pub fn append_folder_known(text: str,path: str,dedup: bool,policy: str) -> str fails { toml.EditError } {
+    let stanza = "[[folders]]\npath = ''\nenabled = true\ndedup = true\nconflict_resolution = 'replace'\ncontent_filter = 'photos'\n"
+    stanza = toml.set_string_with(stanza,"folders[0].path",path,.V1_0)?
+    stanza = toml.set_value_with(stanza,"folders[0].dedup",boolean_text(dedup),.V1_0)?
+    stanza = toml.set_string_with(stanza,"folders[0].conflict_resolution",policy,.V1_0)?
+    "${text}\n${stanza}"
+}
+pub fn append_first_folder_known(text:str,path:str,dedup:bool,policy:str)->str fails {toml.EditError} {
+    let without=toml.delete_path_with(text,"folders",true,.V1_0)?
+    append_folder_known(without,path,dedup,policy)?
+}

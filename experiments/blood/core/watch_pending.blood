@@ -25,7 +25,7 @@ fn mark_full(mut root: PendingRoot) {
 pub fn configured_watch(settings: Settings) -> WatchPending {
     let state = WatchPending {}
     for t in settings.targets {
-        if !t.enabled || !valid_source(t.path) { continue }
+        if !t.enabled || t.content_filter != "photos" || !valid_source(t.path) { continue }
         let path = std.path.normalize_in(std.path.host_flavor(), t.path)
         let exists = false
         for r in state.roots { if r.path == path { exists = true } }
@@ -113,7 +113,7 @@ pub fn note_watch_unknown(mut state: WatchPending) {
 
 pub fn watch_root_enabled(settings: Settings, root: str) -> bool {
     for t in settings.targets {
-        if t.enabled && valid_source(t.path) && std.path.normalize_in(std.path.host_flavor(), t.path) == root { return true }
+        if t.enabled && t.content_filter == "photos" && valid_source(t.path) && std.path.normalize_in(std.path.host_flavor(), t.path) == root { return true }
     }
     false
 }

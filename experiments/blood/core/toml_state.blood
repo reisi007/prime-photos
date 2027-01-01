@@ -1,0 +1,211 @@
+namespace prime_scan
+
+pub struct OwnedTomlPaths {
+    pub config:str
+    pub folders:str
+}
+pub struct OwnedTomlState {
+    pub config_raw:str
+    pub folders_raw:str
+    pub settings:Settings
+}
+fn policy_value(p:str)->ConflictPolicy {
+    match p { "ask"=>.Ask, "ignore"=>.Ignore, "saveasnew"=>.SaveAsNew, _=>.Replace }
+}
+fn policy_text(p:ConflictPolicy)->str {
+    match p { .Ask=>"ask", .Ignore=>"ignore", .SaveAsNew=>"saveasnew", .Replace=>"replace" }
+}
+fn project_toml(config_text:str,folders_text:str)->Result<Settings,StateError> {
+    let config_result:Option<prime_toml_fixture.ConfigView> = try prime_toml_fixture.read_nonsecret_config(config_text)
+    let .Some(config) = move config_result else { return .Err(.Invalid) }
+    let folder_result:Option<prime_toml_fixture.FoldersView> = try prime_toml_fixture.read_folders(folders_text)
+    let .Some(folders) = move folder_result else { return .Err(.Invalid) }
+    if folders.folders.len()>MAX_TARGETS { return .Err(.TooLarge) }
+    let settings = Settings {
+        german:config.language != .Some("en"), paused:config.paused,
+        dedup_default:config.dedup_default, conflict_default:policy_value(config.conflict_resolution_default)
+    }
+    let seen = Set.new<str>()
+    for folder in folders.folders {
+        if !valid_source(folder.path) || !seen.insert(std.path.normalize_in(std.path.host_flavor(),folder.path)) { return .Err(.Invalid) }
+        settings.targets.push(Target { path:folder.path.clone(),enabled:folder.enabled,dedup:folder.dedup,conflict:policy_value(folder.conflict_resolution),content_filter:folder.content_filter.clone() })
+    }
+    if !valid_state(settings) { return .Err(.Invalid) }
+    .Ok(settings)
+}
+pub fn load_owned_toml(config_path:str,folders_path:str)->Result<OwnedTomlState,StateError> needs { std.sys.Fs } {
+    if config_path==folders_path { return .Err(.Invalid) }
+    let cfg=match move read_import_copy(config_path) { .Ok(value)=>move value, .Err(e)=>return .Err(e) }
+    let fld=match move read_import_copy(folders_path) { .Ok(value)=>move value, .Err(e)=>return .Err(e) }
+    let settings=match move project_toml(cfg,fld) { .Ok(value)=>move value, .Err(e)=>return .Err(e) }
+    .Ok(OwnedTomlState { config_raw:cfg,folders_raw:fld,settings })
+}
+
+fn write_owned_text(path:str,text:str)->Result<(),StateError> needs { std.sys.Fs } {
+    if text.len()>1048576u64 { return .Err(.TooLarge) }
+    let staged=std.sys.AtomicFile.create(path,384u32) catch { std.sys.IoError { .. }=>return .Err(.WriteFailed) }
+    let err:Option<std.sys.IoError> = try { std.sys.AtomicFile.write_all(staged,text)?; .None } catch { e=>.Some(e) }
+    if err.is_some() { std.sys.AtomicFile.abort(move staged); return .Err(.WriteFailed) }
+    std.sys.AtomicFile.commit_durable(move staged,std.os.SyncMode.Stable) catch { std.sys.IoError { .. }=>return .Err(.WriteFailed) }
+    .Ok(())
+}
+fn changed_folder_text(raw:str,old:Vec<Target>,next:Vec<Target>)->Result<str,StateError> {
+    let output=raw.clone()
+    if old.len()==next.len() {
+        for i in 0..old.len() {
+            let a=old[i]
+            let b=next[i]
+            if a.path!=b.path || a.content_filter!=b.content_filter { return .Err(.Invalid) }
+            if a==b { continue }
+            if a.content_filter!="photos" { return .Err(.Invalid) }
+            let edited:Option<str> = try prime_toml_fixture.edit_folder_known(output,i,if a.enabled!=b.enabled { .Some(b.enabled) } else { .None },if a.dedup!=b.dedup { .Some(b.dedup) } else { .None },if a.conflict!=b.conflict { .Some(policy_text(b.conflict)) } else { .None })
+            let .Some(text)=move edited else { return .Err(.Invalid) }
+            output=move text
+        }
+        return .Ok(output)
+    }
+    if next.len()==old.len()+1 {
+        for i in 0..old.len() { if old[i]!=next[i] { return .Err(.Invalid) } }
+        let t=next[old.len()]
+        if !t.enabled || t.content_filter!="photos" { return .Err(.Invalid) }
+        let edited:Option<str>=try {
+            if old.is_empty() { prime_toml_fixture.append_first_folder_known(raw,t.path,t.dedup,policy_text(t.conflict))? }
+            else { prime_toml_fixture.append_folder_known(raw,t.path,t.dedup,policy_text(t.conflict))? }
+        }
+        let .Some(text)=move edited else { return .Err(.Invalid) }
+        return .Ok(text)
+    }
+    if old.len()==next.len()+1 {
+        for removed in 0..old.len() {
+            let matches_remaining = for i in 0..next.len() {
+                if next[i]!=old[if i<removed {i}else{i+1}] { break false }
+            } else { true }
+            if matches_remaining {
+                let edited:Option<str>=try prime_toml_fixture.remove_folder_known(raw,removed)
+                let .Some(text)=move edited else { return .Err(.Invalid) }
+                return .Ok(text)
+            }
+        }
+    }
+    .Err(.Invalid)
+}
+pub fn save_owned_toml(config_path:str,folders_path:str,expected:Settings,updated:Settings)->Result<(),StateError> needs { std.sys.Fs } {
+    if !valid_state(updated) || !expected.one_time.is_empty() || !updated.one_time.is_empty() || expected.dedup_default!=updated.dedup_default || expected.conflict_default!=updated.conflict_default { return .Err(.Invalid) }
+    let current=match move load_owned_toml(config_path,folders_path) { .Ok(value)=>move value, .Err(e)=>return .Err(e) }
+    if current.settings!=expected { return .Err(.Invalid) }
+    let config_changed=expected.german!=updated.german || expected.paused!=updated.paused
+    let folders_changed=expected.targets!=updated.targets
+    if config_changed && folders_changed { return .Err(.Invalid) }
+    if !config_changed && !folders_changed { return .Ok(()) }
+    let cfg=current.config_raw.clone()
+    let fld=current.folders_raw.clone()
+    if config_changed {
+        let edited:Option<str>=try prime_toml_fixture.edit_config_known(cfg,if expected.paused!=updated.paused { .Some(updated.paused) } else { .None },if expected.german!=updated.german { .Some(if updated.german {"de"}else{"en"}) } else { .None })
+        let .Some(text)=move edited else { return .Err(.Invalid) }
+        cfg=move text
+    } else {
+        fld=match move changed_folder_text(fld,expected.targets,updated.targets) { .Ok(text)=>move text, .Err(e)=>return .Err(e) }
+    }
+    let .Ok(check)=move project_toml(cfg,fld) else { return .Err(.Invalid) }
+    if check!=updated { return .Err(.Invalid) }
+    let .Ok(latest)=move load_owned_toml(config_path,folders_path) else { return .Err(.Unreadable) }
+    if latest.config_raw!=current.config_raw || latest.folders_raw!=current.folders_raw { return .Err(.Invalid) }
+    if config_changed { write_owned_text(config_path,cfg) } else { write_owned_text(folders_path,fld) }
+}
+@derive(Copy,Eq)
+pub enum SettingsMode { Json,Toml,Invalid }
+pub fn settings_mode(path:str)->SettingsMode needs {std.sys.Fs} {
+    let st=std.sys.Fs.lstat(path) catch {
+        std.sys.IoError {kind:.NotFound,..}=>return .Json
+        std.sys.IoError {..}=>return .Invalid
+    }
+    if st.kind!=.File || st.len!=7u64 { return .Invalid }
+    let b=std.sys.Fs.read_regular_bounded_nofollow(path,7u64) catch { std.sys.IoError {..}=>return .Invalid }
+    let value=b.to_str() catch { std.Malformed { .. }=>return .Invalid }
+    if value=="toml-v1" { .Toml } else { .Invalid }
+}
+pub fn activate_owned_toml(mode_path:str,copies:OwnedTomlPaths,json_path:str)->Result<(),StateError> needs {std.sys.Fs} {
+    match settings_mode(mode_path) {
+        .Invalid=>return .Err(.Invalid)
+        .Toml=>{ if load_owned_toml(copies.config,copies.folders).is_ok() { return .Ok(()) } else { return .Err(.Invalid) } }
+        .Json=>{}
+    }
+    let .Ok(old)=move load_state(json_path) else {return .Err(.Invalid)}
+    if !old.one_time.is_empty() || !load_owned_toml(copies.config,copies.folders).is_ok() { return .Err(.Invalid) }
+    write_owned_text(mode_path,"toml-v1")
+}
+
+test "owned TOML activation and supported edits preserve unrelated bytes" {
+    provide { std.sys.SystemFs,std.sys.SystemEnv } {
+        let temp=std.r#test.TempDir.with_prefix("prime_owned_toml")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let cfg=temp.join("config.toml")?
+        let fld=temp.join("folders.toml")?
+        let marker=temp.join("settings-mode")?
+        let json=temp.join("state.json")?
+        let config="# original\npaused = false # keep this\nlanguage = 'de'\nbackground_sync = true\ndedup_default = false\nconflict_resolution_default = 'ask'\nfuture_setting = 'unknown' # untouched\n"
+        let folders="# original folders\n[[folders]]\npath = '/synthetic/photos'\nenabled = true # keep\ndedup = true\nconflict_resolution = 'saveasnew'\ncontent_filter = 'photos'\nfuture_target = 'retain'\n[[folders]]\npath = '/synthetic/videos'\nenabled = true\ncontent_filter = 'videos'\nfuture_video = 123\n"
+        std.sys.Fs.write(cfg,std.bytes.of_str(config))?
+        std.sys.Fs.write(fld,std.bytes.of_str(folders))?
+        assert save_state(json,Settings{german:false}).is_ok()
+        let before=std.sys.Fs.read_text(json)?
+        assert settings_mode(marker)==.Json
+        assert activate_owned_toml(marker,OwnedTomlPaths {config:cfg.clone(),folders:fld.clone()},json).is_ok()
+        assert settings_mode(marker)==.Toml && activate_owned_toml(marker,OwnedTomlPaths {config:cfg.clone(),folders:fld.clone()},json).is_ok()
+        let .Ok(initial)=move load_owned_toml(cfg,fld) else {assert false;return}
+        assert initial.settings.targets.len()==2 && initial.settings.targets[1].enabled && initial.settings.targets[1].content_filter=="videos"
+        assert !initial.settings.dedup_default && initial.settings.conflict_default==.Ask
+        let paused=initial.settings.clone()
+        paused.paused=true
+        assert save_owned_toml(cfg,fld,initial.settings,paused).is_ok()
+        assert std.sys.Fs.read_text(cfg)?==config.replace("paused = false # keep this","paused = true # keep this")
+        assert std.sys.Fs.read_text(fld)?==folders
+        let off=paused.clone()
+        off.targets[0].enabled=false
+        assert save_owned_toml(cfg,fld,paused,off).is_ok()
+        assert std.sys.Fs.read_text(fld)?==folders.replace("enabled = true # keep","enabled = false # keep")
+        let video=off.clone()
+        video.targets[1].enabled=false
+        assert save_owned_toml(cfg,fld,off,video).is_err()
+        assert std.sys.Fs.read_text(fld)?==folders.replace("enabled = true # keep","enabled = false # keep")
+        assert std.sys.Fs.read_text(json)?==before
+    }
+}
+test "TOML array target append and remove retain previous unknown fields; stale edits refuse" {
+    provide { std.sys.MemFs } {
+        let c="paused = false\nfuture = 'keep'\n"
+        let f="[[folders]]\npath='/synthetic/a'\nunknown = 'keep' # exact\n"
+        std.sys.Fs.write("/config.toml",std.bytes.of_str(c))?
+        std.sys.Fs.write("/folders.toml",std.bytes.of_str(f))?
+        let .Ok(before)=move load_owned_toml("/config.toml","/folders.toml") else {assert false;return}
+        let added=before.settings.clone()
+        assert add_target(mut added,"/synthetic/b")
+        assert save_owned_toml("/config.toml","/folders.toml",before.settings,added).is_ok()
+        assert std.sys.Fs.read_text("/folders.toml")?.starts_with(f)
+        let removed=added.clone()
+        assert remove_target(mut removed,1)
+        assert save_owned_toml("/config.toml","/folders.toml",added,removed).is_ok()
+        assert std.sys.Fs.read_text("/folders.toml")?.contains("unknown = 'keep' # exact")
+        std.sys.Fs.write("/config.toml",b"paused = true\nfuture = 'other'\n")?
+        let stale=removed.clone()
+        stale.german=false
+        assert save_owned_toml("/config.toml","/folders.toml",removed,stale).is_err()
+        assert std.sys.Fs.read_text("/config.toml")?=="paused = true\nfuture = 'other'\n"
+        std.sys.Fs.write("/bad.toml",b"session_id = 'synthetic-rejected-field'\n")?
+        assert load_owned_toml("/bad.toml","/folders.toml").is_err()
+    }
+}
+test "explicit empty Rust folder array can add first target" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/config.toml",b"")?
+        std.sys.Fs.write("/folders.toml",b"# retained\nfolders = []\nfuture = 'keep'\n")?
+        let .Ok(before)=move load_owned_toml("/config.toml","/folders.toml") else { assert false; return }
+        let added=before.settings.clone()
+        assert add_target(mut added,"/synthetic/a")
+        assert save_owned_toml("/config.toml","/folders.toml",before.settings,added).is_ok()
+        let text=std.sys.Fs.read_text("/folders.toml")?
+        assert text.contains("future = 'keep'") && text.contains("# retained")
+        let .Ok(after)=move load_owned_toml("/config.toml","/folders.toml") else { assert false; return }
+        assert after.settings==added
+    }
+}

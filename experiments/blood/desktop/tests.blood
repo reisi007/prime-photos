@@ -460,3 +460,31 @@ test "explicit legacy JSON queue adoption is idempotent and never replaces diffe
         assert q.paths==legacy.one_time
     }
 }
+
+test "normal TOML mode writes owned compatible copies and never rewrites JSON" {
+    provide { std.sys.MemFs,std.sys.Clock.Live,std.sys.Random.Live,ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/photos")?
+        let cfg="/config.toml"
+        let fld="/folders.toml"
+        let state="/state.json"
+        let db="/dedup.sqlite3"
+        let marker="/settings-mode"
+        let config="paused = false # keep\nlanguage = 'de'\nunknown = 'retain'\n"
+        let folders="[[folders]]\npath='/photos'\nenabled = true # keep\nunknown = 'retain'\n"
+        std.sys.Fs.write(cfg,std.bytes.of_str(config))?
+        std.sys.Fs.write(fld,std.bytes.of_str(folders))?
+        assert prime_scan.save_state(state,prime_scan.Settings { german:false }).is_ok()
+        let old_json=std.sys.Fs.read_text(state)?
+        assert prime_scan.activate_owned_toml(marker,prime_scan.OwnedTomlPaths {config:cfg.clone(),folders:fld.clone()},state).is_ok()
+        let s=initial_toml_local(state,db,prime_scan.OwnedTomlPaths {config:cfg.clone(),folders:fld.clone()})
+        let cmds=ui.Cmds.new<Msg>()
+        assert s.writable && s.settings.german && !s.watch_requested
+        update(mut s,.TogglePause,mut cmds)
+        update(mut s,.ToggleEnabled(0),mut cmds)
+        assert std.sys.Fs.read_text(cfg)?==config.replace("paused = false","paused = true")
+        assert std.sys.Fs.read_text(fld)?==folders.replace("enabled = true","enabled = false")
+        assert std.sys.Fs.read_text(state)?==old_json
+        let reopened=initial_toml_local(state,db,prime_scan.OwnedTomlPaths {config:cfg.clone(),folders:fld.clone()})
+        assert reopened.settings.paused && !reopened.settings.targets[0].enabled && !reopened.watch_requested
+    }
+}

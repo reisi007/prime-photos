@@ -34,14 +34,14 @@ fn watch_wait() needs { std.tasks.Tasks } {
     std.tasks.sleep(std.time.Duration { ns: 250000000 }) catch { std.tasks.Cancelled {} => return }
 }
 fn watch_has_roots(s: prime_scan.Settings) -> bool {
-    for t in s.targets { if t.enabled && prime_scan.valid_source(t.path) { return true } }; false
+    for t in s.targets { if t.enabled && t.content_filter == "photos" && prime_scan.valid_source(t.path) { return true } }; false
 }
 fn watch_current(c: WatchControl, attached: prime_scan.Settings) -> bool {
     c.requested && !c.exit && c.settings.targets == attached.targets
 }
 fn watch_owner(s: prime_scan.Settings, source: str) -> Option<prime_scan.Target> {
     for target in s.targets {
-        if !target.enabled || !prime_scan.valid_source(target.path) { continue }
+        if !target.enabled || target.content_filter != "photos" || !prime_scan.valid_source(target.path) { continue }
         let root = std.path.normalize_in(std.path.host_flavor(),target.path)
         if std.path.is_under_in(std.path.host_flavor(),source,root) { return .Some(target.clone()) }
     }; .None

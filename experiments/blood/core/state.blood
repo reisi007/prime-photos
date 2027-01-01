@@ -13,6 +13,7 @@ pub struct Target {
     enabled: bool = true
     dedup: bool = true
     conflict: ConflictPolicy = .Replace
+    content_filter: str = "photos"
 }
 
 @derive(std.Json, Eq)
@@ -20,6 +21,8 @@ pub struct Settings {
     schema: u64 = 1
     german: bool = true
     paused: bool = false
+    dedup_default: bool = true
+    conflict_default: ConflictPolicy = .Replace
     targets: Vec<Target> = []
     one_time: Vec<str> = []
 }
@@ -35,7 +38,7 @@ pub fn valid_state(s: Settings) -> bool {
     if s.schema != 1 || s.targets.len() > MAX_TARGETS || s.one_time.len() > MAX_QUEUE { return false }
     let seen = Set.new<str>()
     for target in s.targets {
-        if !valid_source(target.path) || !seen.insert(target.path.clone()) { return false }
+        if !valid_source(target.path) || !seen.insert(target.path.clone()) || (target.content_filter != "photos" && target.content_filter != "videos" && target.content_filter != "photosandvideo") { return false }
     }
     seen.clear()
     for path in s.one_time {
@@ -48,7 +51,7 @@ pub fn add_target(mut s: Settings, source: str) -> bool {
     if s.targets.len() >= MAX_TARGETS || !valid_source(source) { return false }
     let path = std.path.normalize_in(std.path.host_flavor(), source)
     for target in s.targets { if target.path == path { return false } }
-    s.targets.push(Target { path: move path })
+    s.targets.push(Target { path: move path,dedup:s.dedup_default,conflict:s.conflict_default })
     true
 }
 
@@ -149,7 +152,7 @@ pub fn scan_targets(s: Settings) -> Scan needs { std.sys.Fs } {
     if s.paused { return report }
     let seen = Set.new<str>()
     for target in s.targets {
-        if !target.enabled { continue }
+        if !target.enabled || target.content_filter != "photos" { continue }
         let one = scan_limited(target.path, MAX_SCAN_FILES, MAX_SCAN_DIRS)
         report.skipped_dirs += one.skipped_dirs
         report.truncated = report.truncated || one.truncated

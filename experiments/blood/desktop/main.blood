@@ -53,6 +53,8 @@ struct State {
     manual_request: ManualRequest = ManualRequest {}
     journal: JournalView = JournalView {}
     journal_details: bool = false
+    toml_config_path: str = ""
+    toml_folders_path: str = ""
     sqlite_path: str = ""
     sqlite_history: i64 = 0
     sqlite_watermarks: i64 = 0
@@ -78,7 +80,7 @@ fn source_available(path: str) -> bool needs { std.sys.Fs } {
 fn refresh_sources(mut s: State) needs { std.sys.Fs } {
     s.missing.clear()
     for target in s.settings.targets {
-        if !source_available(target.path) { s.missing.push(target.path.clone()) }
+        if target.content_filter == "photos" && !source_available(target.path) { s.missing.push(target.path.clone()) }
     }
 }
 fn is_missing(s: State, path: str) -> bool {
@@ -152,17 +154,18 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
             let target = s.settings.targets[i]
             v.col("target${i}", ui.Box { gap: 4.0 }) { mut v =>
                 v.text("path", target.path, ui.StyleId.none())
+                if target.content_filter != "photos" { v.text("unsupported",tr(s,"Video-Ziel: noch nicht unterstützt","Video target: not yet supported"),muted) }
                 if is_missing(s, target.path) { v.text("missing", tr(s, "Ordner nicht gefunden", "Folder not found"), ui.StyleId.none()) }
                 v.row("row", ui.Box { gap: 6.0 }) { mut v =>
                     if s.writable && s.edit_index.is_none() {
-                        if !is_missing(s, target.path) {
+                        if target.content_filter == "photos" && !is_missing(s, target.path) {
                             v.button("enabled", if target.enabled { tr(s, "Aktiviert", "Enabled") } else { tr(s, "Deaktiviert", "Disabled") }, .ToggleEnabled(i))
                         }
-                        v.button("edit", tr(s, "Optionen", "Options"), .Edit(i))
+                        if target.content_filter == "photos" { v.button("edit", tr(s, "Optionen", "Options"), .Edit(i)) }
                         v.button("remove", tr(s, "Entfernen", "Remove"), .Remove(i))
                     }
-                    if target.enabled && !s.settings.paused && !is_missing(s, target.path) { v.button("scan", tr(s, "Jetzt scannen", "Scan now"), .Scan(i)) }
-                    if !is_missing(s, target.path) { v.button("reveal", tr(s, "Ordner anzeigen", "Show folder"), .Reveal(i)) }
+                    if target.content_filter == "photos" && target.enabled && !s.settings.paused && !is_missing(s, target.path) { v.button("scan", tr(s, "Jetzt scannen", "Scan now"), .Scan(i)) }
+                    if target.content_filter == "photos" && !is_missing(s, target.path) { v.button("reveal", tr(s, "Ordner anzeigen", "Show folder"), .Reveal(i)) }
                 }
             }
         }
@@ -232,6 +235,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             .Settings => {
                 v.text("heading", tr(s, "Einstellungen", "Settings"), title)
                 if s.writable { v.button("language", tr(s, "Sprache: Deutsch", "Language: English"), .ToggleLanguage) }
+                if !s.toml_config_path.is_empty() { v.text("mode",tr(s,"TOML-Modus: vorhandene Kopien bleiben maßgeblich","TOML mode: existing owned copies remain authoritative"),ui.StyleId.none()) }
                 v.text("prefs", tr(s, "Lokale Einstellungen werden gespeichert. Online-Anmeldung, Uploads, Hintergrund-Synchronisierung, Upload-Benachrichtigungen, Autostart und Upload-Geschwindigkeit sind in diesem Experiment noch nicht verfügbar.", "Local settings are saved. Online sign-in, uploads, background synchronization, upload notifications, autostart and upload-speed settings are not available in this experiment."), ui.StyleId.none())
             }
             .About => {
@@ -244,11 +248,24 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+fn read_settings(s: State) -> Result<prime_scan.Settings,prime_scan.StateError> needs { std.sys.Fs } {
+    if !s.toml_config_path.is_empty() {
+        let q = prime_scan.load_owned_toml(s.toml_config_path,s.toml_folders_path)
+        return match move q { .Ok(value) => .Ok(value.settings.clone()), .Err(error) => .Err(error) }
+    }
+    prime_scan.load_state(s.state_path)
+}
+fn save_config(s: State, updated: prime_scan.Settings) -> Result<(),prime_scan.StateError> needs { std.sys.Fs } {
+    if !s.toml_config_path.is_empty() {
+        return prime_scan.save_owned_toml(s.toml_config_path,s.toml_folders_path,config_projection(s.settings),config_projection(updated))
+    }
+    prime_scan.save_state(s.state_path,config_projection(updated))
+}
 fn commit(mut s: State, updated: prime_scan.Settings) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !s.writable { return }
     // An already-visible external change must not be overwritten. This is
     // an optimistic check, not a substitute for OS single-instance locking.
-    let .Ok(current) = prime_scan.load_state(s.state_path) else {
+    let .Ok(current) = read_settings(s) else {
         s.writable = false
         s.status = tr(s, "Zustand nicht mehr lesbar – bitte neu starten", "State no longer readable – restart")
         return
@@ -269,7 +286,7 @@ fn commit(mut s: State, updated: prime_scan.Settings) needs { std.sys.Fs, std.sy
             } else { s.writable=false; s.status=tr(s,"SQLite-Auswahl unverändert; bitte neu starten","SQLite selection not changed; restart") }
             return
         }
-        if prime_scan.save_state(s.state_path,config_projection(updated)).is_ok() {
+        if save_config(s,updated).is_ok() {
             s.settings=updated.clone(); refresh_sources(mut s); s.status=tr(s,"Gespeichert","Saved")
         } else { s.status=tr(s,"Speichern fehlgeschlagen","Save failed") }
         return
@@ -341,7 +358,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         .PlanDraft => { let paths: Vec<str> = [s.draft.clone()]; queue_paths(mut s, paths) }
         .Scan(i) => {
             refresh_sources(mut s)
-            if i < s.settings.targets.len() && s.settings.targets[i].enabled && !s.settings.paused && !is_missing(s, s.settings.targets[i].path) {
+            if i < s.settings.targets.len() && s.settings.targets[i].content_filter == "photos" && s.settings.targets[i].enabled && !s.settings.paused && !is_missing(s, s.settings.targets[i].path) {
                 let path = s.settings.targets[i].path.clone()
                 s.report = prime_scan.scan(path)
                 s.scanned_root = move path
@@ -370,7 +387,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
             else { s.status = tr(s, "Ungültiger oder bereits vorhandener Ordner", "Invalid or duplicate folder") }
         }
         .Remove(i) => { if s.edit_index.is_none() { let candidate = s.settings.clone(); if prime_scan.remove_target(mut candidate, i) { commit(mut s, candidate) } } }
-        .ToggleEnabled(i) => { if s.edit_index.is_none() && i < s.settings.targets.len() && source_available(s.settings.targets[i].path) { let candidate = s.settings.clone(); if prime_scan.toggle_target(mut candidate, i) { commit(mut s, candidate) } } }
+        .ToggleEnabled(i) => { if s.edit_index.is_none() && i < s.settings.targets.len() && s.settings.targets[i].content_filter == "photos" && source_available(s.settings.targets[i].path) { let candidate = s.settings.clone(); if prime_scan.toggle_target(mut candidate, i) { commit(mut s, candidate) } } }
         .Reveal(i) => {
             if i < s.settings.targets.len() {
                 let path = s.settings.targets[i].path.clone()
@@ -387,7 +404,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         }
         .RefreshSources => refresh_sources(mut s)
         .Edit(i) => {
-            if s.writable && i < s.settings.targets.len() {
+            if s.writable && i < s.settings.targets.len() && s.settings.targets[i].content_filter == "photos" {
                 s.edit_index = .Some(i)
                 s.edit_dedup = s.settings.targets[i].dedup
                 s.edit_conflict = s.settings.targets[i].conflict
@@ -445,7 +462,18 @@ fn config_projection(s: prime_scan.Settings) -> prime_scan.Settings {
     x
 }
 fn initial_local(state_path: str, db_path: str) -> State needs { std.sys.Fs,std.sys.Clock,std.sys.Random } {
-    let s = initial(state_path)
+    attach_sqlite(initial(state_path),db_path)
+}
+fn initial_toml_local(state_path:str,db_path:str,copies:prime_scan.OwnedTomlPaths) -> State needs { std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    let .Ok(q) = move prime_scan.load_owned_toml(copies.config,copies.folders) else {
+        return State { state_path:state_path.clone(),settings:prime_scan.Settings {},writable:false,status:"TOML settings unavailable — no changes",toml_config_path:copies.config.clone(),toml_folders_path:copies.folders.clone() }
+    }
+    let s = State { state_path:state_path.clone(),settings:q.settings.clone(),toml_config_path:copies.config.clone(),toml_folders_path:copies.folders.clone() }
+    refresh_sources(mut s)
+    s.journal=read_journal_view(journal_for_state(state_path))
+    attach_sqlite(move s,db_path)
+}
+fn attach_sqlite(move s:State, db_path:str) -> State needs { std.sys.Fs,std.sys.Clock,std.sys.Random } {
     s.sqlite_path = db_path.clone()
     if !s.writable { return s }
     if !s.settings.one_time.is_empty() {
@@ -513,13 +541,17 @@ fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, 
         if opened { 0u8 } else { 2u8 }
     }
 }
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     provide { std.os.Libc, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "--preview-import" { return run_import_preview(args[1],args[2]) }
         if args.len() > 1 { return 1 }
         let .Some(base) = std.sys.state_dir() else { return 1 }
         let dir = std.path.join_in(std.path.host_flavor(),base,"prime-photos-blood-experiment")
+        if args.len()==1 && args[0]=="--print-experiment-state-dir" {
+            std.sys.Stdio.write_out("${dir}\n") catch { std.sys.IoError { .. } => return 1u8 }
+            return 0u8
+        }
         std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return 1 }
         if !source_available(dir) { return 1u8 }
         let instance_path = std.path.join_in(std.path.host_flavor(),dir,"desktop-instance")
@@ -528,8 +560,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         defer std.sys.Fs.Lock.release(move instance)
         let state_path = std.path.join_in(std.path.host_flavor(),dir,"state.json")
         let db_path = std.path.join_in(std.path.host_flavor(),dir,"dedup.sqlite3")
-        if args.len()==1 && args[0]=="--adopt-json-queue" { return adopt_json_queue(state_path,db_path) }
-        let s = initial_local(state_path,db_path)
+        let mode_path=std.path.join_in(std.path.host_flavor(),dir,"settings-mode")
+        let config_path=std.path.join_in(std.path.host_flavor(),dir,"config.toml")
+        let folders_path=std.path.join_in(std.path.host_flavor(),dir,"folders.toml")
+        let mode=prime_scan.settings_mode(mode_path)
+        if args.len()==1 && args[0]=="--adopt-json-queue" {
+            if mode != .Json { return 1u8 }
+            return adopt_json_queue(state_path,db_path)
+        }
+        if args.len()==1 && args[0]=="--activate-toml-copies" {
+            if prime_scan.activate_owned_toml(mode_path,prime_scan.OwnedTomlPaths {config:config_path.clone(),folders:folders_path.clone()},state_path).is_ok() { return 0u8 }
+            return 1u8
+        }
+        let s = match mode {
+            .Json => initial_local(state_path,db_path),
+            .Toml => initial_toml_local(state_path,db_path,prime_scan.OwnedTomlPaths {config:config_path.clone(),folders:folders_path.clone()}),
+            .Invalid => State { state_path:state_path.clone(),settings:prime_scan.Settings {},writable:false,status:"Invalid settings mode — no changes" },
+        }
         if args.len() == 1 { s.draft = args[0].clone() }
         run_watching_ui(move s,std.path.join_in(std.path.host_flavor(),dir,"journal.json"))
     }
