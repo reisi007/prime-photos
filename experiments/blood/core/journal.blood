@@ -1,0 +1,315 @@
+namespace prime_scan
+
+const JOURNAL_LIMIT: u64 = 16777216
+
+@derive(std.Json, Eq)
+pub enum JournalStatus {
+    Pending
+    RetryPending
+    InFlight
+    Uploaded { object: str }
+    Present { object: str }
+    Unchanged { object: str }
+    NeedsDecision { token: str }
+    Ignored
+    Failed
+    SourceStale
+    Uncertain
+}
+
+@derive(std.Json, Eq)
+pub struct JournalItem {
+    id: u64
+    source: str
+    identity: ContentIdentity
+    dedup: bool = true
+    policy: ConflictPolicy = .Ask
+    attempts: u64 = 0
+    status: JournalStatus = .Pending
+}
+
+@derive(std.Json, Eq)
+pub struct AcceptedContent {
+    source: str
+    identity: ContentIdentity
+    object: str
+    uploaded_here: bool
+}
+
+@derive(std.Json, Eq)
+pub struct BackupJournal {
+    schema: u64 = 1
+    kind: str = "prime-photos-blood-journal"
+    scope: str
+    next_id: u64 = 1
+    items: Vec<JournalItem> = []
+    accepted: Vec<AcceptedContent> = []
+}
+
+@derive(Copy, Eq)
+pub enum JournalError { Invalid, Unreadable, TooLarge, WriteFailed, ScopeMismatch, SourceChanged }
+
+@derive(Eq)
+pub enum JournalAnswer {
+    Stored { object: str }
+    AlreadyPresent { object: str }
+    RetryableBeforeSend
+    Conflict { token: str }
+    Rejected
+    Uncertain
+}
+
+// Only the explicitly authorized adapter maps logical IDs to an already
+// prepared/validated source, destination and account. A conflict token is
+// adapter-owned, job/destination-bound evidence, not a raw remote object ID.
+pub service JournalProvider {
+    fn submit(id: u64, bytes: u64, digest: str, attempt: u64) -> JournalAnswer
+    fn resolve(id: u64, token: str, decision: ConflictPolicy) -> JournalAnswer
+}
+
+fn bounded_label(value: str) -> bool {
+    !value.is_empty() && value.len() <= 256
+}
+
+fn valid_journal_status(status: JournalStatus) -> bool {
+    match status {
+        .Uploaded { object } | .Present { object } | .Unchanged { object } => bounded_label(object)
+        .NeedsDecision { token } => bounded_label(token)
+        _ => true
+    }
+}
+
+pub fn valid_journal(j: BackupJournal) -> bool {
+    if j.schema != 1 || j.kind != "prime-photos-blood-journal" || !bounded_label(j.scope) || j.next_id == 0 || j.items.len() > MAX_TRANSFER_ITEMS || j.accepted.len() > MAX_TRANSFER_ITEMS { return false }
+    let ids = Set.new<u64>()
+    let paths = Set.new<str>()
+    let known = Set.new<str>()
+    if j.accepted.len() > j.items.len() { return false }
+    for item in j.items {
+        if item.id == 0 || item.id >= j.next_id || !ids.insert(item.id) || !valid_source(item.source) || !supported_photo(item.source) || !valid_digest(item.identity.sha256) || item.attempts > 2 || !valid_journal_status(item.status) { return false }
+        match item.status {
+            .Pending => { if item.attempts != 0 { return false } }
+            .RetryPending => { if item.attempts != 1 { return false } }
+            .InFlight | .NeedsDecision { .. } | .Ignored | .Failed | .Uncertain => { if item.attempts == 0 { return false } }
+            .Uploaded { object } => {
+                if item.attempts == 0 { return false }
+                known.insert(std.json.encode(AcceptedContent { source: item.source.clone(), identity: item.identity.clone(), object: object.clone(), uploaded_here: true }))
+            }
+            .Present { object } => {
+                known.insert(std.json.encode(AcceptedContent { source: item.source.clone(), identity: item.identity.clone(), object: object.clone(), uploaded_here: false }))
+            }
+            .Unchanged { .. } => { if item.attempts != 0 { return false } }
+            .SourceStale => {}
+        }
+    }
+    for rec in j.accepted {
+        if !valid_source(rec.source) || !supported_photo(rec.source) || !paths.insert(rec.source.clone()) || !valid_digest(rec.identity.sha256) || !bounded_label(rec.object) || !known.contains(std.json.encode(rec)) { return false }
+    }
+    true
+}
+
+pub fn read_journal(path: str, scope: str) -> Result<BackupJournal, JournalError> needs { std.sys.Fs } {
+    if !bounded_label(scope) { return .Err(.Invalid) }
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Ok(BackupJournal { scope: scope.clone() })
+        std.sys.IoError { .. } => return .Err(.Unreadable)
+    }
+    if st.kind != .File { return .Err(.Invalid) }
+    if st.len > JOURNAL_LIMIT { return .Err(.TooLarge) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, JOURNAL_LIMIT) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .Err(.Invalid) }
+    let j = std.json.decode<BackupJournal>(text) catch { std.json.Bad { .. } => return .Err(.Invalid) }
+    if !valid_journal(j) { return .Err(.Invalid) }
+    if j.scope != scope { return .Err(.ScopeMismatch) }
+    .Ok(j)
+}
+
+// Only called under the dedicated journal lock after a valid load. Full
+// file+directory durable commit; failure never authorizes a provider send.
+fn write_journal(path: str, j: BackupJournal) -> Result<(), JournalError> needs { std.sys.Fs } {
+    if !valid_journal(j) { return .Err(.Invalid) }
+    let text = std.json.encode(j)
+    if text.len() > JOURNAL_LIMIT { return .Err(.TooLarge) }
+    let staged = std.sys.AtomicFile.create(path, 384u32) catch { std.sys.IoError { .. } => return .Err(.WriteFailed) }
+    let err: Option<std.sys.IoError> = try { std.sys.AtomicFile.write_all(staged, text)?; .None } catch { e => .Some(e) }
+    if err is .Some(_) { std.sys.AtomicFile.abort(move staged); return .Err(.WriteFailed) }
+    std.sys.AtomicFile.commit_durable(move staged, std.os.SyncMode.Stable) catch { std.sys.IoError { .. } => return .Err(.WriteFailed) }
+    .Ok(())
+}
+
+fn active(status: JournalStatus) -> bool {
+    status is .Pending || status is .RetryPending || status is .InFlight || status is .NeedsDecision { .. } || status is .Uncertain
+}
+
+fn append_prepared(mut j: BackupJournal, source: str, identity: ContentIdentity, dedup: bool, policy: ConflictPolicy) -> Result<u64, JournalError> {
+    if j.items.len() >= MAX_TRANSFER_ITEMS || j.next_id == std.u64.MAX { return .Err(.TooLarge) }
+    for item in j.items { if item.source == source && active(item.status) { return .Err(.Invalid) } }
+    let id = j.next_id
+    j.next_id += 1
+    j.items.push(JournalItem { id, source: source.clone(), identity: identity.clone(), dedup, policy })
+    .Ok(id)
+}
+
+pub fn queue_photo(path: str, scope: str, source: str, dedup: bool, policy: ConflictPolicy) -> Result<u64, JournalError> needs { std.sys.Fs } {
+    if !valid_source(source) { return .Err(.Invalid) }
+    let lock = "${path}.lock"
+    std.sys.Fs.with_lock(lock, std.os.FlockMode.Exclusive, || -> Result<u64, JournalError> {
+        let j = match move read_journal(path, scope) { .Ok(value) => move value, .Err(e) => return .Err(e) }
+        let normalized = std.path.normalize_in(std.path.host_flavor(), source)
+        let .Ok(identity) = fingerprint_source(normalized) else { return .Err(.SourceChanged) }
+        let id = match move append_prepared(mut j, normalized, identity, dedup, policy) { .Ok(value) => value, .Err(e) => return .Err(e) }
+        if write_journal(path,j) is .Err(e) { return .Err(e) }
+        .Ok(id)
+    }) catch { std.sys.IoError { .. } => .Err(.Unreadable) }
+}
+
+fn local_skip(j: BackupJournal, item: JournalItem) -> Option<JournalStatus> {
+    if !item.dedup { return .None }
+    for rec in j.accepted {
+        if rec.source == item.source && same_content(rec.identity, item.identity) {
+            return .Some(if rec.uploaded_here { .Unchanged { object: rec.object.clone() } } else { .Present { object: rec.object.clone() } })
+        }
+    }
+    for rec in j.accepted {
+        if same_content(rec.identity,item.identity) { return .Some(.Present { object: rec.object.clone() }) }
+    }
+    .None
+}
+
+fn remember(mut j: BackupJournal, item: JournalItem, object: str, uploaded_here: bool) {
+    // Replace or retire any previous binding at the same path. A changed
+    // object identity invalidates older aliases when the provider reuses it.
+    let i: u64 = 0
+    while i < j.accepted.len() {
+        let rec = j.accepted[i]
+        if rec.source == item.source || (rec.object == object && !same_content(rec.identity,item.identity)) {
+            let _ = j.accepted.remove(i) catch { std.NotFound { .. } => return }
+        } else { i += 1 }
+    }
+    j.accepted.push(AcceptedContent { source: item.source.clone(), identity: item.identity.clone(), object: object.clone(), uploaded_here })
+}
+
+fn settle(mut j: BackupJournal, i: u64, move answer: JournalAnswer) {
+    let item = j.items[i].clone()
+    match move answer {
+        .Stored { object } => {
+            if bounded_label(object) {
+                remember(mut j, item, object, true)
+                j.items[i].status = .Uploaded { object: move object }
+            } else { j.items[i].status = .Uncertain }
+        }
+        .AlreadyPresent { object } => {
+            if bounded_label(object) {
+                remember(mut j, item, object, false)
+                j.items[i].status = .Present { object: move object }
+            } else { j.items[i].status = .Uncertain }
+        }
+        .RetryableBeforeSend => j.items[i].status = if item.attempts < 2 { .RetryPending } else { .Failed }
+        .Conflict { token } => j.items[i].status = if bounded_label(token) { .NeedsDecision { token: move token } } else { .Uncertain }
+        .Rejected => j.items[i].status = .Failed
+        .Uncertain => j.items[i].status = .Uncertain
+    }
+}
+
+fn recover_inflight(mut j: BackupJournal) -> bool {
+    let changed = false
+    for i in 0..j.items.len() {
+        if j.items[i].status is .InFlight { j.items[i].status = .Uncertain; changed = true }
+    }
+    changed
+}
+
+fn next_job(j: BackupJournal) -> Option<u64> {
+    for i in 0..j.items.len() { if j.items[i].status is .Pending { return .Some(i) } }
+    for i in 0..j.items.len() { if j.items[i].status is .RetryPending { return .Some(i) } }
+    .None
+}
+
+@derive(Copy, Eq)
+pub enum JournalStep { NoWork, Recovered, LocalSkip, Submitted, Resolved, SourceStale }
+
+pub fn journal_step(path: str, scope: str, mode: TransferMode) -> Result<JournalStep, JournalError> needs { std.sys.Fs, JournalProvider } {
+    let lock = "${path}.lock"
+    std.sys.Fs.with_lock(lock, std.os.FlockMode.Exclusive, || -> Result<JournalStep, JournalError> {
+        let j = match move read_journal(path, scope) { .Ok(value) => move value, .Err(e) => return .Err(e) }
+        if recover_inflight(mut j) {
+            if write_journal(path,j) is .Err(e) { return .Err(e) }
+            return .Ok(.Recovered)
+        }
+        if mode != .Running { return .Ok(.NoWork) }
+        let .Some(i) = next_job(j) else { return .Ok(.NoWork) }
+        let item = j.items[i].clone()
+        let observed = fingerprint_source(item.source)
+        if !(observed is .Ok(now) && now == item.identity) {
+            j.items[i].status = .SourceStale
+            if write_journal(path,j) is .Err(e) { return .Err(e) }
+            return .Ok(.SourceStale)
+        }
+        if local_skip(j,item) is .Some(status) {
+            if status is .Present { object } {
+                if !preflight_room(j,item,MAX_TRANSFER_ITEMS,JOURNAL_LIMIT,32768) { return .Err(.TooLarge) }
+                remember(mut j, item, object, false)
+            }
+            j.items[i].status = status.clone()
+            if write_journal(path,j) is .Err(e) { return .Err(e) }
+            return .Ok(.LocalSkip)
+        }
+        if item.attempts >= 2 { return .Err(.Invalid) }
+        if !preflight_room(j,item,MAX_TRANSFER_ITEMS,JOURNAL_LIMIT,32768) { return .Err(.TooLarge) }
+        j.items[i].attempts += 1
+        j.items[i].status = .InFlight
+        if write_journal(path,j) is .Err(e) { return .Err(e) }
+        let outcome = JournalProvider.submit(item.id, item.identity.bytes, item.identity.sha256, j.items[i].attempts)
+        settle(mut j, i, move outcome)
+        if write_journal(path,j) is .Err(e) { return .Err(e) }
+        .Ok(.Submitted)
+    }) catch { std.sys.IoError { .. } => .Err(.Unreadable) }
+}
+
+// Deliberate user action only; the journal stores the exact provider-bound
+// conflict token. Unknown/no token or stale source cannot cause a replacement.
+// A proven-not-sent resolution can be deliberately selected again, never by
+// the automatic retry loop. Ignore does not index the source as backed up.
+pub fn decide_conflict(path: str, scope: str, id: u64, decision: ConflictPolicy) -> Result<JournalStep, JournalError> needs { std.sys.Fs, JournalProvider } {
+    if decision == .Ask { return .Err(.Invalid) }
+    let lock = "${path}.lock"
+    std.sys.Fs.with_lock(lock, std.os.FlockMode.Exclusive, || -> Result<JournalStep, JournalError> {
+        let j = match move read_journal(path, scope) { .Ok(value) => move value, .Err(e) => return .Err(e) }
+        if recover_inflight(mut j) {
+            if write_journal(path,j) is .Err(e) { return .Err(e) }
+            return .Ok(.Recovered)
+        }
+        for i in 0..j.items.len() {
+            let item = j.items[i].clone()
+            if item.id != id { continue }
+            let .NeedsDecision { token } = item.status else { return .Err(.Invalid) }
+            if decision == .Ignore {
+                j.items[i].status = .Ignored
+            } else {
+                let observed = fingerprint_source(item.source)
+                if !(observed is .Ok(now) && now == item.identity) {
+                    j.items[i].status = .SourceStale
+                    if write_journal(path,j) is .Err(e) { return .Err(e) }
+                    return .Ok(.SourceStale)
+                }
+                if !preflight_room(j,item,MAX_TRANSFER_ITEMS,JOURNAL_LIMIT,32768) { return .Err(.TooLarge) }
+                j.items[i].status = .InFlight
+                if write_journal(path,j) is .Err(e) { return .Err(e) }
+                let answer = JournalProvider.resolve(id, token, decision)
+                if answer is .RetryableBeforeSend { j.items[i].status = .NeedsDecision { token: token.clone() } }
+                else { settle(mut j, i, move answer) }
+            }
+            if write_journal(path,j) is .Err(e) { return .Err(e) }
+            return .Ok(.Resolved)
+        }
+        .Err(.Invalid)
+    }) catch { std.sys.IoError { .. } => .Err(.Unreadable) }
+}
+
+fn preflight_room(j: BackupJournal, item: JournalItem, max_count: u64, max_bytes: u64, reserve: u64) -> bool {
+    if reserve > max_bytes { return false }
+    let exists = false
+    for a in j.accepted { if a.source == item.source { exists = true } }
+    if !exists && j.accepted.len() >= max_count { return false }
+    std.json.encode(j).len() <= max_bytes - reserve
+}

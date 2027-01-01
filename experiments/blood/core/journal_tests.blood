@@ -1,0 +1,167 @@
+namespace prime_scan
+
+priv layer JournalFixture: JournalProvider {
+    fn submit(id: u64, _bytes: u64, _digest: str, attempt: u64) -> JournalAnswer {
+        match id {
+            1 => .Stored { object: "fixture-one" }
+            5 => .Stored { object: "fixture-five" }
+            6 => .Stored { object: "fixture-one" }
+            8 => if attempt == 1 { .RetryableBeforeSend } else { .Stored { object: "fixture-eight" } }
+            _ => .Rejected
+        }
+    }
+    fn resolve(_id: u64, _token: str, _decision: ConflictPolicy) -> JournalAnswer { .Rejected }
+}
+
+priv layer ConflictFixture: JournalProvider {
+    fn submit(_id: u64, _bytes: u64, _digest: str, _attempt: u64) -> JournalAnswer { .Conflict { token: "fixture-bound-token" } }
+    fn resolve(id: u64, token: str, decision: ConflictPolicy) -> JournalAnswer {
+        if id == 1 && token == "fixture-bound-token" && decision == .SaveAsNew { .Stored { object: "fixture-new" } }
+        else if id == 1 && token == "fixture-bound-token" && decision == .Replace { .Stored { object: "fixture-replaced" } }
+        else { .Rejected }
+    }
+}
+
+test "durable local confirmation distinguishes same path renamed and dedup disabled" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, JournalFixture } {
+        let t = std.r#test.TempDir.with_prefix("prime_journal_dedup")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = t.join("a.jpg")?
+        let renamed = t.join("renamed.jpg")?
+        let db = t.join("journal.json")?
+        std.sys.Fs.write(a,b"abc")?
+        std.sys.Fs.write(renamed,b"abc")?
+        assert queue_photo(db,"fixture",a,true,.Ask) is .Ok(1u64)
+        assert journal_step(db,"fixture",.Running) is .Ok(.Submitted)
+        assert queue_photo(db,"fixture",a,true,.Ask) is .Ok(2u64)
+        assert journal_step(db,"fixture",.Running) is .Ok(.LocalSkip)
+        assert queue_photo(db,"fixture",renamed,true,.Ask) is .Ok(3u64)
+        assert journal_step(db,"fixture",.Running) is .Ok(.LocalSkip)
+        assert queue_photo(db,"fixture",renamed,true,.Ask) is .Ok(4u64)
+        assert journal_step(db,"fixture",.Running) is .Ok(.LocalSkip)
+        // Both same-path and cross-path local skip disabled, per Rust semantics.
+        assert queue_photo(db,"fixture",renamed,false,.Ask) is .Ok(5u64)
+        assert journal_step(db,"fixture",.Running) is .Ok(.Submitted)
+        let .Ok(j) = read_journal(db,"fixture") else { assert false; return }
+        assert j.items[0].status is .Uploaded { object: "fixture-one" }
+        assert j.items[1].status is .Unchanged { object: "fixture-one" }
+        assert j.items[2].status is .Present { object: "fixture-one" }
+        assert j.items[3].status is .Present { object: "fixture-one" }
+        assert j.items[4].status is .Uploaded { object: "fixture-five" }
+        assert j.items[1].attempts == 0 && j.items[2].attempts == 0 && j.items[3].attempts == 0 && j.items[4].attempts == 1
+        assert std.sys.Fs.read_text(a)? == "abc" && std.sys.Fs.read_text(renamed)? == "abc"
+        assert read_journal(db,"other-scope") is .Err(.ScopeMismatch)
+        assert queue_photo(db,"other-scope",a,true,.Ask) is .Err(.ScopeMismatch)
+        assert journal_step(db,"other-scope",.Running) is .Err(.ScopeMismatch)
+        std.sys.Fs.write(a,b"xyz")?
+        assert queue_photo(db,"fixture",a,true,.Ask) is .Ok(6u64)
+        assert journal_step(db,"fixture",.Running) is .Ok(.Submitted)
+        let .Ok(changed) = read_journal(db,"fixture") else { assert false; return }
+        assert changed.items[5].status is .Uploaded { object: "fixture-one" }
+    }
+}
+
+test "restart after durable admission never retries ambiguous operation" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, JournalFixture } {
+        let t = std.r#test.TempDir.with_prefix("prime_journal_recover")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = t.join("a.jpg")?
+        let db = t.join("journal.json")?
+        std.sys.Fs.write(a,b"abc")?
+        assert queue_photo(db,"fixture",a,true,.Ask) is .Ok(1u64)
+        let .Ok(j) = read_journal(db,"fixture") else { assert false; return }
+        // Simulate ordinary process stop after journal admission, before result.
+        j.items[0].status = .InFlight
+        j.items[0].attempts = 1
+        assert write_journal(db,j).is_ok()
+        assert journal_step(db,"fixture",.Running) is .Ok(.Recovered)
+        assert journal_step(db,"fixture",.Running) is .Ok(.NoWork)
+        let .Ok(restored) = read_journal(db,"fixture") else { assert false; return }
+        assert restored.items[0].status is .Uncertain
+        assert restored.items[0].attempts == 1 && restored.accepted.is_empty()
+        assert queue_photo(db,"fixture",a,true,.Ask) is .Err(.Invalid)
+    }
+}
+
+test "conflict remains pending until explicit decision; ignore makes no receipt" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ConflictFixture } {
+        let t = std.r#test.TempDir.with_prefix("prime_journal_conflict")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = t.join("a.jpg")?
+        let b = t.join("b.jpg")?
+        let db = t.join("journal.json")?
+        std.sys.Fs.write(a,b"abc")?
+        std.sys.Fs.write(b,b"def")?
+        assert queue_photo(db,"fixture",a,true,.Replace) is .Ok(1u64)
+        assert journal_step(db,"fixture",.Paused) is .Ok(.NoWork)
+        assert journal_step(db,"fixture",.Running) is .Ok(.Submitted)
+        assert journal_step(db,"fixture",.Running) is .Ok(.NoWork)
+        let .Ok(first) = read_journal(db,"fixture") else { assert false; return }
+        assert first.items[0].status is .NeedsDecision { token: "fixture-bound-token" }
+        assert first.accepted.is_empty()
+        assert decide_conflict(db,"fixture",1,.Ask) is .Err(.Invalid)
+        assert decide_conflict(db,"fixture",1,.SaveAsNew) is .Ok(.Resolved)
+        assert queue_photo(db,"fixture",b,true,.Ask) is .Ok(2u64)
+        assert journal_step(db,"fixture",.Running) is .Ok(.Submitted)
+        assert decide_conflict(db,"fixture",2,.Ignore) is .Ok(.Resolved)
+        let .Ok(final) = read_journal(db,"fixture") else { assert false; return }
+        assert final.items[0].status is .Uploaded { object: "fixture-new" }
+        assert final.items[1].status is .Ignored
+        assert final.accepted.len() == 1
+        assert std.sys.Fs.read_text(a)? == "abc" && std.sys.Fs.read_text(b)? == "def"
+    }
+}
+
+test "capacity preflight rejects full count or insufficient durable result room" {
+    let identity = ContentIdentity { sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", bytes: 3, modified_ns: 0, changed_ns: 0 }
+    let item = JournalItem { id: 2, source: "/b.jpg", identity: identity.clone() }
+    let j = BackupJournal { scope: "fixture", accepted: [AcceptedContent { source: "/a.jpg", identity, object: "obj", uploaded_here: true }] }
+    assert !preflight_room(j,item,1,100000,32768)
+    assert !preflight_room(j,item,2,100,32768)
+    assert !preflight_room(j,item,2,32768,32768)
+    assert preflight_room(j,item,2,100000,32768)
+}
+
+test "relative paths invalid and corrupt journal never overwritten" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, JournalFixture } {
+        let t = std.r#test.TempDir.with_prefix("prime_journal_corrupt")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let db = t.join("journal.json")?
+        let a = t.join("a.jpg")?
+        std.sys.Fs.write(a,b"abc")?
+        assert queue_photo(db,"fixture","relative.jpg",true,.Ask) is .Err(.Invalid)
+        std.sys.Fs.write(db,b"invalid")?
+        assert queue_photo(db,"fixture",a,true,.Ask) is .Err(.Invalid)
+        assert journal_step(db,"fixture",.Running) is .Err(.Invalid)
+        assert std.sys.Fs.read_text(db)? == "invalid"
+    }
+}
+
+priv layer StaleFixture: JournalProvider {
+    fn submit(id: u64, _bytes: u64, _digest: str, _attempt: u64) -> JournalAnswer {
+        if id == 2 { .Stored { object: "fixture-second" } } else { .Rejected }
+    }
+    fn resolve(_id: u64, _token: str, _decision: ConflictPolicy) -> JournalAnswer { .Rejected }
+}
+
+test "changed source becomes terminal without blocking the next job" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, StaleFixture } {
+        let t = std.r#test.TempDir.with_prefix("prime_journal_stale")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = t.join("a.jpg")?
+        let b = t.join("b.jpg")?
+        let db = t.join("journal.json")?
+        std.sys.Fs.write(a,b"abc")?
+        std.sys.Fs.write(b,b"def")?
+        assert queue_photo(db,"fixture",a,true,.Ask) is .Ok(1u64)
+        assert queue_photo(db,"fixture",b,true,.Ask) is .Ok(2u64)
+        std.sys.Fs.write(a,b"changed")?
+        assert journal_step(db,"fixture",.Running) is .Ok(.SourceStale)
+        assert journal_step(db,"fixture",.Running) is .Ok(.Submitted)
+        let .Ok(j) = read_journal(db,"fixture") else { assert false; return }
+        assert j.items[0].status == .SourceStale && j.items[0].attempts == 0
+        assert j.items[1].status is .Uploaded { object: "fixture-second" }
+        assert queue_photo(db,"fixture",a,true,.Ask) is .Ok(3u64)
+        assert std.sys.Fs.read_text(a)? == "changed"
+    }
+}

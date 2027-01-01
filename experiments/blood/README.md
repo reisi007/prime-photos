@@ -126,3 +126,35 @@ a second frozen offline native run also passed 18/18. Native CLI PNG smoke
 passed; CLI and desktop binary sizes remain 176,160 and 1,453,568 bytes,
 respectively. This establishes that the AWS-LC test package does not increase
 these two entrypoint binaries; it is not evidence of a complete backup client.
+
+## Durable local backup workflow and target editing
+
+The next core slice provides a streaming 64 KiB-chunk SHA-256 content identity
+for explicitly selected regular photo files, a bounded isolated file journal,
+pre-submit admission, prior-confirmation deduplication (same path and renamed
+content), a single definite-before-send retry pass, and explicit job/token-bound
+conflict outcomes. Changed or unavailable queued sources transition to a visible terminal state so later jobs proceed; explicitly preparing again creates a fresh job. Interrupted admissions are
+recovered as uncertain, not resubmitted. A cached receipt means previously
+confirmed within that synthetic/provider scope, not that today's remote object
+still exists. Disabling dedup bypasses both local skip paths. There is no import
+or modification of the Rust application's existing database or credentials.
+
+The journal and provider are synthetic-tested domain functions at this stage;
+the native desktop still only plans local work. No live provider is wired.
+The target editor now supports draft/save/cancel, explicit missing-directory
+refresh, and an official desktop file-manager reveal action where supported.
+All real cloud, upload notification, background and autostart UI is explicitly
+unavailable rather than represented as successful.
+
+The existing AWS-LC fixture now proves bidirectional authenticated in-memory
+TLS traffic, without network capability or real account data. See
+[provider boundary and official service documentation](transport_fixture/README.md).
+The original application's remote upload contract is not a verified public
+third-party Photos API. Native full backup parity therefore still needs an
+approved provider contract, credential support, durable worker/watcher scheduling,
+scalable indexes, native notifications/tray/autostart/packaging, and actual
+platform window and end-to-end verification.
+
+Verified Linux x86_64: frozen check, 0 lint findings, 29/29 native tests, native
+PNG CLI smoke with originals unchanged, CLI ELF 176,160 bytes and native desktop
+ELF 1,471,752 bytes. Native display backend/macOS/Windows not verified.

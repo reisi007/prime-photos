@@ -1,0 +1,84 @@
+namespace prime_scan
+
+@derive(std.Json, Eq)
+pub struct ContentIdentity {
+    sha256: str
+    bytes: u64
+    modified_ns: i64
+    changed_ns: i64
+}
+
+@derive(Copy, Eq)
+pub enum IdentityError { InvalidSource, Unreadable, Changed }
+
+pub fn valid_digest(digest: str) -> bool {
+    if digest.len() != 64 { return false }
+    for i in 0..digest.len() {
+        let c = digest.byte(i)
+        if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)) { return false }
+    }
+    true
+}
+
+pub fn same_content(a: ContentIdentity, b: ContentIdentity) -> bool {
+    a.bytes == b.bytes && a.sha256 == b.sha256
+}
+
+fn fingerprint_fd(fd: std.os.Fd) -> Result<ContentIdentity, IdentityError> needs { std.sys.Fs } {
+    let before = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    if before.kind != .File { return .Err(.InvalidSource) }
+    let h = std.crypto.Sha256.new()
+    let offset: u64 = 0
+    while offset < before.len {
+        let take = std.num.min(65536u64, before.len - offset)
+        let chunk = std.sys.Fs.read_exact_at(fd, offset, take) catch { std.sys.IoError { .. } => return .Err(.Changed) }
+        if chunk.len() != take { return .Err(.Changed) }
+        h.update(chunk.view_of())
+        offset += take
+    }
+    let after = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    if before != after { return .Err(.Changed) }
+    .Ok(ContentIdentity { sha256: std.enc.hex_str(h.finish()), bytes: before.len, modified_ns: before.modified.ns, changed_ns: before.changed.ns })
+}
+
+pub fn fingerprint_source(path: str) -> Result<ContentIdentity, IdentityError> needs { std.sys.Fs } {
+    if !valid_source(path) || !supported_photo(path) { return .Err(.InvalidSource) }
+    let initial = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    if initial.kind != .File { return .Err(.InvalidSource) }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let opened = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    if initial != opened { return .Err(.Changed) }
+    let result = fingerprint_fd(fd)
+    let latest = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .Err(.Changed) }
+    if latest != initial { return .Err(.Changed) }
+    result
+}
+
+test "photo content identity hashes bytes and detects same content at another path" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.jpg", b"abc")?
+        std.sys.Fs.write("/renamed.JPG", b"abc")?
+        std.sys.Fs.write("/other.png", b"abd")?
+        let .Ok(a) = fingerprint_source("/a.jpg") else { assert false; return }
+        let .Ok(b) = fingerprint_source("/renamed.JPG") else { assert false; return }
+        let .Ok(c) = fingerprint_source("/other.png") else { assert false; return }
+        assert a.sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert same_content(a,b) && !same_content(a,c)
+        assert valid_digest(a.sha256)
+        assert std.sys.Fs.read_text("/a.jpg")? == "abc"
+        assert fingerprint_source("/unknown.jpg") is .Err(.Unreadable)
+        assert fingerprint_source("/a.xmp") is .Err(.InvalidSource)
+    }
+}
+
+test "streaming identity covers multiple chunks and keeps original" {
+    provide { std.sys.MemFs } {
+        let bytes = Vec.filled<u8>(131073, 0x53u8)
+        std.sys.Fs.write("/multi.png", bytes)?
+        let .Ok(identity) = fingerprint_source("/multi.png") else { assert false; return }
+        assert identity.bytes == 131073
+        assert identity.sha256 == std.enc.hex_str(std.crypto.sha256(bytes.view_of()))
+        assert std.sys.Fs.read("/multi.png")? == bytes
+    }
+}

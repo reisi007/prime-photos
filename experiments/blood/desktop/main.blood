@@ -11,8 +11,13 @@ enum Msg {
     AddFolder
     Remove(u64)
     ToggleEnabled(u64)
-    ToggleDedup(u64)
-    CycleConflict(u64)
+    Reveal(u64)
+    Edit(u64)
+    EditDedup
+    EditConflict
+    SaveEdit
+    CancelEdit
+    RefreshSources
     Scan(u64)
     ScanAll
     TogglePause
@@ -33,6 +38,10 @@ struct State {
     scanned_root: str = ""
     details: bool = true
     status: str = ""
+    edit_index: Option<u64> = .None
+    edit_dedup: bool = true
+    edit_conflict: prime_scan.ConflictPolicy = .Replace
+    missing: Vec<str> = []
 }
 
 fn tr(s: State, de: str, en: str) -> str {
@@ -45,6 +54,46 @@ fn conflict_label(s: State, p: prime_scan.ConflictPolicy) -> str {
         .Ignore => tr(s, "Ignorieren", "Ignore")
         .SaveAsNew => tr(s, "Als neue Datei", "Save as new")
         .Replace => tr(s, "Ersetzen", "Replace")
+    }
+}
+
+fn source_available(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind == .Dir
+}
+fn refresh_sources(mut s: State) needs { std.sys.Fs } {
+    s.missing.clear()
+    for target in s.settings.targets {
+        if !source_available(target.path) { s.missing.push(target.path.clone()) }
+    }
+}
+fn is_missing(s: State, path: str) -> bool {
+    for p in s.missing { if p == path { return true } }
+    false
+}
+fn next_conflict(p: prime_scan.ConflictPolicy) -> prime_scan.ConflictPolicy {
+    match p {
+        .Ask => .Ignore
+        .Ignore => .SaveAsNew
+        .SaveAsNew => .Replace
+        .Replace => .Ask
+    }
+}
+fn draw_edit(s: State, mut v: ui.View<Msg>) {
+    if s.edit_index is .Some(i) {
+        if i < s.settings.targets.len() {
+            v.col("edit-form", ui.Box { gap: 5.0 }) { mut v =>
+                v.text("heading", tr(s, "Sicherungsziel bearbeiten", "Edit backup target"), ui.StyleId.none())
+                v.text("path", s.settings.targets[i].path, ui.StyleId.none())
+                v.text("content", tr(s, "Fotos sichern · Videos nicht verfügbar", "Back up photos · videos unavailable"), ui.StyleId.none())
+                v.row("options", ui.Box { gap: 6.0 }) { mut v =>
+                    v.button("dedup", if s.edit_dedup { tr(s, "Duplikate vermeiden: Ja", "Avoid duplicates: Yes") } else { tr(s, "Duplikate vermeiden: Nein", "Avoid duplicates: No") }, .EditDedup)
+                    v.button("conflict", conflict_label(s, s.edit_conflict), .EditConflict)
+                    if s.writable { v.button("save", tr(s, "Speichern", "Save"), .SaveEdit) }
+                    v.button("cancel", tr(s, "Abbrechen", "Cancel"), .CancelEdit)
+                }
+            }
+        }
     }
 }
 
@@ -72,19 +121,24 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
             let target = s.settings.targets[i]
             v.col("target${i}", ui.Box { gap: 4.0 }) { mut v =>
                 v.text("path", target.path, ui.StyleId.none())
+                if is_missing(s, target.path) { v.text("missing", tr(s, "Ordner nicht gefunden", "Folder not found"), ui.StyleId.none()) }
                 v.row("row", ui.Box { gap: 6.0 }) { mut v =>
-                    if s.writable {
-                        v.button("enabled", if target.enabled { tr(s, "Aktiviert", "Enabled") } else { tr(s, "Deaktiviert", "Disabled") }, .ToggleEnabled(i))
-                        v.button("dedup", if target.dedup { "Dedup: on" } else { "Dedup: off" }, .ToggleDedup(i))
-                        v.button("conflict", conflict_label(s, target.conflict), .CycleConflict(i))
+                    if s.writable && s.edit_index.is_none() {
+                        if !is_missing(s, target.path) {
+                            v.button("enabled", if target.enabled { tr(s, "Aktiviert", "Enabled") } else { tr(s, "Deaktiviert", "Disabled") }, .ToggleEnabled(i))
+                        }
+                        v.button("edit", tr(s, "Optionen", "Options"), .Edit(i))
                         v.button("remove", tr(s, "Entfernen", "Remove"), .Remove(i))
                     }
-                    if target.enabled && !s.settings.paused { v.button("scan", tr(s, "Jetzt scannen", "Scan now"), .Scan(i)) }
+                    if target.enabled && !s.settings.paused && !is_missing(s, target.path) { v.button("scan", tr(s, "Jetzt scannen", "Scan now"), .Scan(i)) }
+                    if !is_missing(s, target.path) { v.button("reveal", tr(s, "Ordner anzeigen", "Show folder"), .Reveal(i)) }
                 }
             }
         }
         if s.settings.targets.is_empty() { v.text("empty", tr(s, "Keine Sicherungsziele", "No backup targets"), muted) }
     }
+    v.button("refresh-sources", tr(s, "Ordnerstatus aktualisieren", "Refresh folder status"), .RefreshSources)
+    draw_edit(s, mut v)
     v.row("queue-header", ui.Box { gap: 6.0 }) { mut v =>
         v.text("count", "${tr(s, "Einmalig vorgemerkt", "One-time pending")}: ${s.settings.one_time.len()}", ui.StyleId.none())
         if s.writable && !s.settings.one_time.is_empty() { v.button("clear", tr(s, "Auswahl leeren", "Clear selection"), .ClearQueue) }
@@ -123,7 +177,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             .Settings => {
                 v.text("heading", tr(s, "Einstellungen", "Settings"), title)
                 if s.writable { v.button("language", tr(s, "Sprache: Deutsch", "Language: English"), .ToggleLanguage) }
-                v.text("prefs", tr(s, "Lokale Einstellungen werden sofort gespeichert. Dedup und Konfliktoptionen sind nur geplante Vorgaben; der Cloud-Transport fehlt.", "Local settings save immediately. Dedup and conflict options are planning preferences only; cloud transport is unavailable."), ui.StyleId.none())
+                v.text("prefs", tr(s, "Lokale Einstellungen werden gespeichert. Online-Anmeldung, Uploads, Hintergrund-Synchronisierung, Upload-Benachrichtigungen, Autostart und Upload-Geschwindigkeit sind in diesem Experiment noch nicht verfügbar.", "Local settings are saved. Online sign-in, uploads, background synchronization, upload notifications, autostart and upload-speed settings are not available in this experiment."), ui.StyleId.none())
             }
             .About => {
                 v.text("heading", "Prime Photos", title)
@@ -151,6 +205,7 @@ fn commit(mut s: State, updated: prime_scan.Settings) needs { std.sys.Fs } {
     }
     if prime_scan.save_state(s.state_path, updated).is_ok() {
         s.settings = updated.clone()
+        refresh_sources(mut s)
         s.status = tr(s, "Gespeichert", "Saved")
     } else {
         s.status = tr(s, "Speichern fehlgeschlagen; bisheriger Stand bleibt erhalten", "Save failed; previous state retained")
@@ -208,7 +263,8 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         }
         .PlanDraft => { let paths: Vec<str> = [s.draft.clone()]; queue_paths(mut s, paths) }
         .Scan(i) => {
-            if i < s.settings.targets.len() && s.settings.targets[i].enabled && !s.settings.paused {
+            refresh_sources(mut s)
+            if i < s.settings.targets.len() && s.settings.targets[i].enabled && !s.settings.paused && !is_missing(s, s.settings.targets[i].path) {
                 let path = s.settings.targets[i].path.clone()
                 s.report = prime_scan.scan(path)
                 s.scanned_root = move path
@@ -218,6 +274,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
             }
         }
         .ScanAll => {
+            refresh_sources(mut s)
             if !s.settings.paused {
                 s.report = prime_scan.scan_targets(s.settings)
                 s.scanned_root = tr(s, "Alle aktiven Ziele", "All enabled targets")
@@ -235,10 +292,52 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
             if st.kind == .Dir && prime_scan.add_target(mut candidate, path) { commit(mut s, candidate) }
             else { s.status = tr(s, "Ungültiger oder bereits vorhandener Ordner", "Invalid or duplicate folder") }
         }
-        .Remove(i) => { let candidate = s.settings.clone(); if prime_scan.remove_target(mut candidate, i) { commit(mut s, candidate) } }
-        .ToggleEnabled(i) => { let candidate = s.settings.clone(); if prime_scan.toggle_target(mut candidate, i) { commit(mut s, candidate) } }
-        .ToggleDedup(i) => { let candidate = s.settings.clone(); if prime_scan.toggle_dedup(mut candidate, i) { commit(mut s, candidate) } }
-        .CycleConflict(i) => { let candidate = s.settings.clone(); if prime_scan.cycle_conflict(mut candidate, i) { commit(mut s, candidate) } }
+        .Remove(i) => { if s.edit_index.is_none() { let candidate = s.settings.clone(); if prime_scan.remove_target(mut candidate, i) { commit(mut s, candidate) } } }
+        .ToggleEnabled(i) => { if s.edit_index.is_none() && i < s.settings.targets.len() && source_available(s.settings.targets[i].path) { let candidate = s.settings.clone(); if prime_scan.toggle_target(mut candidate, i) { commit(mut s, candidate) } } }
+        .Reveal(i) => {
+            if i < s.settings.targets.len() {
+                let path = s.settings.targets[i].path.clone()
+                if !source_available(path) {
+                    refresh_sources(mut s)
+                    s.status = tr(s, "Lokaler Pfad nicht verfügbar", "Local path unavailable")
+                    return
+                }
+                ui.desktop.reveal_file(path) catch {
+                    ui.desktop.Error.Unsupported => s.status = tr(s, "Dateimanager nicht verfügbar", "File manager unavailable")
+                    ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => s.status = tr(s, "Ordner kann nicht angezeigt werden", "Could not show folder")
+                }
+            }
+        }
+        .RefreshSources => refresh_sources(mut s)
+        .Edit(i) => {
+            if s.writable && i < s.settings.targets.len() {
+                s.edit_index = .Some(i)
+                s.edit_dedup = s.settings.targets[i].dedup
+                s.edit_conflict = s.settings.targets[i].conflict
+            }
+        }
+        .EditDedup => { if s.writable && s.edit_index.is_some() { s.edit_dedup = !s.edit_dedup } }
+        .EditConflict => { if s.writable && s.edit_index.is_some() { s.edit_conflict = next_conflict(s.edit_conflict) } }
+        .CancelEdit => s.edit_index = .None
+        .SaveEdit => {
+            if s.writable {
+                if s.edit_index is .Some(i) {
+                    if i < s.settings.targets.len() {
+                        if !source_available(s.settings.targets[i].path) {
+                            refresh_sources(mut s)
+                            s.status = tr(s, "Lokaler Pfad nicht verfügbar", "Local path unavailable")
+                            return
+                        }
+                        let candidate = s.settings.clone()
+                        candidate.targets[i].dedup = s.edit_dedup
+                        candidate.targets[i].conflict = s.edit_conflict
+                        let expected = candidate.clone()
+                        commit(mut s, candidate)
+                        if s.writable && s.settings == expected { s.edit_index = .None }
+                    }
+                }
+            }
+        }
         .TogglePause => { let candidate = s.settings.clone(); candidate.paused = !candidate.paused; commit(mut s, candidate) }
         .ToggleLanguage => { let candidate = s.settings.clone(); candidate.german = !candidate.german; commit(mut s, candidate) }
         .ClearQueue => { let candidate = s.settings.clone(); candidate.one_time.clear(); commit(mut s, candidate) }
@@ -248,7 +347,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
 fn initial(path: str) -> State needs { std.sys.Fs } {
     let loaded = prime_scan.load_state(path)
     match move loaded {
-        .Ok(settings) => State { state_path: path.clone(), settings: move settings }
+        .Ok(settings) => { let s = State { state_path: path.clone(), settings: move settings }; refresh_sources(mut s); s }
         .Err(_) => State { state_path: path.clone(), settings: prime_scan.Settings {}, writable: false,
             status: "Lokaler Zustand nicht lesbar – keine Änderungen möglich / Cannot read local state – changes disabled" }
     }
