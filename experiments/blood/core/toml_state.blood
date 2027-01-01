@@ -22,7 +22,7 @@ fn project_toml(config_text:str,folders_text:str)->Result<Settings,StateError> {
     let .Some(folders) = move folder_result else { return .Err(.Invalid) }
     if folders.folders.len()>MAX_TARGETS { return .Err(.TooLarge) }
     let settings = Settings {
-        german:config.language != .Some("en"), paused:config.paused,
+        german:config.language != .Some("en"), paused:config.paused, appearance:config.appearance.clone(), local_notices:config.local_notices,
         dedup_default:config.dedup_default, conflict_default:policy_value(config.conflict_resolution_default)
     }
     let seen = Set.new<str>()
@@ -93,14 +93,14 @@ pub fn save_owned_toml(config_path:str,folders_path:str,expected:Settings,update
     if !valid_state(updated) || !expected.one_time.is_empty() || !updated.one_time.is_empty() || expected.dedup_default!=updated.dedup_default || expected.conflict_default!=updated.conflict_default { return .Err(.Invalid) }
     let current=match move load_owned_toml(config_path,folders_path) { .Ok(value)=>move value, .Err(e)=>return .Err(e) }
     if current.settings!=expected { return .Err(.Invalid) }
-    let config_changed=expected.german!=updated.german || expected.paused!=updated.paused
+    let config_changed=expected.german!=updated.german || expected.paused!=updated.paused || expected.appearance!=updated.appearance || expected.local_notices!=updated.local_notices
     let folders_changed=expected.targets!=updated.targets
     if config_changed && folders_changed { return .Err(.Invalid) }
     if !config_changed && !folders_changed { return .Ok(()) }
     let cfg=current.config_raw.clone()
     let fld=current.folders_raw.clone()
     if config_changed {
-        let edited:Option<str>=try prime_toml_fixture.edit_config_known(cfg,if expected.paused!=updated.paused { .Some(updated.paused) } else { .None },if expected.german!=updated.german { .Some(if updated.german {"de"}else{"en"}) } else { .None })
+        let edited:Option<str>=try prime_toml_fixture.edit_config_known(cfg,if expected.paused!=updated.paused { .Some(updated.paused) } else { .None },if expected.german!=updated.german { .Some(if updated.german {"de"}else{"en"}) } else { .None },if expected.appearance!=updated.appearance { .Some(updated.appearance.clone()) } else { .None },if expected.local_notices!=updated.local_notices { .Some(updated.local_notices) } else { .None })
         let .Some(text)=move edited else { return .Err(.Invalid) }
         cfg=move text
     } else {
@@ -207,5 +207,24 @@ test "explicit empty Rust folder array can add first target" {
         assert text.contains("future = 'keep'") && text.contains("# retained")
         let .Ok(after)=move load_owned_toml("/config.toml","/folders.toml") else { assert false; return }
         assert after.settings==added
+    }
+}
+
+test "TOML theme and explicit local preparation notices preserve original preferences" {
+    provide { std.sys.MemFs } {
+        let c="appearance = 'system' # original\nnotifications = true # upload setting\nfuture = 'keep'\n"
+        std.sys.Fs.write("/config.toml",std.bytes.of_str(c))?
+        std.sys.Fs.write("/folders.toml",b"folders = []\n")?
+        let .Ok(initial)=move load_owned_toml("/config.toml","/folders.toml") else { assert false; return }
+        assert initial.settings.appearance=="system" && !initial.settings.local_notices
+        let changed=initial.settings.clone()
+        changed.appearance="light"
+        changed.local_notices=true
+        assert save_owned_toml("/config.toml","/folders.toml",initial.settings,changed).is_ok()
+        let .Ok(reopened)=move load_owned_toml("/config.toml","/folders.toml") else { assert false; return }
+        assert reopened.settings==changed
+        assert reopened.config_raw.contains("notifications = true # upload setting")
+        assert reopened.config_raw.contains("future = 'keep'")
+        assert reopened.config_raw.contains("# original")
     }
 }

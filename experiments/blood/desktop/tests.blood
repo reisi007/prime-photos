@@ -488,3 +488,39 @@ test "normal TOML mode writes owned compatible copies and never rewrites JSON" {
         assert reopened.settings.paused && !reopened.settings.targets[0].enabled && !reopened.watch_requested
     }
 }
+
+test "appearance persists and native window declaration matches palette" {
+    provide { std.sys.MemFs,std.sys.Clock.Live,std.sys.Random.Live,ui.desktop.Host.Memory } {
+        let s=initial("/state.json")
+        let cmds=ui.Cmds.new<Msg>()
+        assert window_spec(s).theme is .Dark
+        update(mut s,.CycleAppearance,mut cmds)
+        assert s.settings.appearance=="light" && window_spec(s).theme is .Light
+        let reopened=initial("/state.json")
+        assert reopened.settings.appearance=="light" && window_spec(reopened).theme is .Light
+    }
+}
+test "manual local preparation notice is explicit and shown once" {
+    provide { std.sys.MemFs,std.sys.Clock.Live,std.sys.Random.Live,ui.desktop.Host.Memory } {
+        let s=initial("/state.json")
+        let cmds=ui.Cmds.new<Msg>()
+        // A request created while off may finish before the UI observes it.
+        s.manual_request=ManualRequest {id:1,notices_at_start:false}
+        update(mut s,.ToggleLocalNotices,mut cmds)
+        notice_completed_manual(mut s,ManualProgress {id:1,created:2,done:true})
+        assert ui.desktop.MemoryDesktopCtrl.notifications().is_empty()
+        s.manual_request=ManualRequest {id:2,notices_at_start:true}
+        notice_completed_manual(mut s,ManualProgress {id:2,created:3,done:true})
+        notice_completed_manual(mut s,ManualProgress {id:2,created:3,done:true})
+        s.manual_request=ManualRequest {id:3,notices_at_start:true}
+        notice_completed_manual(mut s,ManualProgress {id:3,created:0,done:true,cancelled:true})
+        s.manual_request=ManualRequest {id:4,notices_at_start:true}
+        update(mut s,.ToggleLocalNotices,mut cmds)
+        update(mut s,.ToggleLocalNotices,mut cmds)
+        notice_completed_manual(mut s,ManualProgress {id:4,created:1,done:true})
+        let notes=ui.desktop.MemoryDesktopCtrl.notifications()
+        assert notes.len()==1 && notes[0].identifier==.Some("prime-local-2")
+        assert notes[0].body.contains("Keine Uploads.")
+        assert initial("/state.json").settings.local_notices
+    }
+}

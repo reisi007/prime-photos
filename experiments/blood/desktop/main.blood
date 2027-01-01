@@ -22,6 +22,8 @@ enum Msg {
     ScanAll
     TogglePause
     ToggleLanguage
+    CycleAppearance
+    ToggleLocalNotices
     ChooseOneTime
     PlanDraft
     ClearQueue
@@ -53,6 +55,7 @@ struct State {
     manual_request: ManualRequest = ManualRequest {}
     journal: JournalView = JournalView {}
     journal_details: bool = false
+    last_manual_notice: u64 = 0
     toml_config_path: str = ""
     toml_folders_path: str = ""
     sqlite_path: str = ""
@@ -95,6 +98,27 @@ fn next_conflict(p: prime_scan.ConflictPolicy) -> prime_scan.ConflictPolicy {
         .Replace => .Ask
     }
 }
+fn theme_for(s:State) -> ui.Theme {
+    if s.settings.appearance=="light" { ui.Theme.light() } else { ui.Theme.dark() }
+}
+fn window_spec(s:State)->ui.app.WindowSpec {
+    let spec=ui.app.WindowSpec.standard(900.0,760.0)
+    if s.settings.appearance=="light" { spec.theme=.Light }
+    spec
+}
+fn notice_completed_manual(mut s:State,next:ManualProgress) needs {ui.desktop.Host} {
+    if next.id==0 || !next.done || next.id<=s.last_manual_notice { return }
+    s.last_manual_notice=next.id
+    if next.cancelled || !s.settings.local_notices || s.manual_request.id!=next.id || !s.manual_request.notices_at_start { return }
+    ui.desktop.notify(ui.desktop.Notification {
+        title:tr(s,"Lokale Vorbereitung beendet","Local preparation finished"),
+        body:"${next.created} ${tr(s,"neu vorbereitet","newly prepared")}, ${next.already} ${tr(s,"bereits vorhanden","already prepared")}, ${next.failed} ${tr(s,"Fehler","failed")}. ${tr(s,"Keine Uploads.","No uploads.")}",
+        identifier:.Some("prime-local-${next.id}"),
+    }) catch {
+        ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidUrl { .. } |
+        ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => { s.status=tr(s,"Lokale Vorbereitung beendet; Benachrichtigung nicht verfügbar","Local preparation finished; notification unavailable") }
+    }
+}
 fn draw_edit(s: State, mut v: ui.View<Msg>) {
     if s.edit_index is .Some(i) {
         if i < s.settings.targets.len() {
@@ -114,7 +138,7 @@ fn draw_edit(s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw_backups(s: State, mut v: ui.View<Msg>) {
-    let muted = v.style(ui.Style { color: .Some(ui.Theme.dark().muted) })
+    let muted = v.style(ui.Style { color: .Some(theme_for(s).muted) })
     v.text("notice", tr(s, "Lokale Planung · keine Amazon-Anmeldung · es wird nichts hochgeladen", "Local planning · no Amazon sign-in · nothing is uploaded"), muted)
     if s.watch_available {
         v.row("watch-controls",ui.Box { gap: 6.0 }) { mut v =>
@@ -220,7 +244,7 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme_for(s)
     let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
     let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
     v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
@@ -235,6 +259,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             .Settings => {
                 v.text("heading", tr(s, "Einstellungen", "Settings"), title)
                 if s.writable { v.button("language", tr(s, "Sprache: Deutsch", "Language: English"), .ToggleLanguage) }
+                if s.writable {
+                    let appearance=if s.settings.appearance=="light" { tr(s,"Hell","Light") } else if s.settings.appearance=="dark" { tr(s,"Dunkel","Dark") } else { tr(s,"System (vorerst dunkel)","System (dark fallback)") }
+                    v.button("appearance","${tr(s,"Design","Theme")}: ${appearance}",.CycleAppearance)
+                    let notice=if s.settings.local_notices { tr(s,"Ja","On") } else { tr(s,"Nein","Off") }
+                    v.button("local-notices","${tr(s,"Lokale Vorbereitungsbenachrichtigungen","Local preparation notifications")}: ${notice}",.ToggleLocalNotices)
+                }
                 if !s.toml_config_path.is_empty() { v.text("mode",tr(s,"TOML-Modus: vorhandene Kopien bleiben maßgeblich","TOML mode: existing owned copies remain authoritative"),ui.StyleId.none()) }
                 v.text("prefs", tr(s, "Lokale Einstellungen werden gespeichert. Online-Anmeldung, Uploads, Hintergrund-Synchronisierung, Upload-Benachrichtigungen, Autostart und Upload-Geschwindigkeit sind in diesem Experiment noch nicht verfügbar.", "Local settings are saved. Online sign-in, uploads, background synchronization, upload notifications, autostart and upload-speed settings are not available in this experiment."), ui.StyleId.none())
             }
@@ -436,9 +466,20 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         .StopWatch => s.watch_requested = false
         .TogglePause => { let candidate = s.settings.clone(); candidate.paused = !candidate.paused; commit(mut s, candidate) }
         .ToggleLanguage => { let candidate = s.settings.clone(); candidate.german = !candidate.german; commit(mut s, candidate) }
+        .CycleAppearance => {
+            let candidate=s.settings.clone()
+            candidate.appearance=if candidate.appearance=="dark" {"light"} else if candidate.appearance=="light" {"system"} else {"dark"}
+            commit(mut s,candidate)
+        }
+        .ToggleLocalNotices => {
+            let candidate=s.settings.clone()
+            candidate.local_notices=!candidate.local_notices
+            commit(mut s,candidate)
+            if !s.settings.local_notices { s.manual_request.notices_at_start=false }
+        }
         .PrepareSelection => {
             if s.writable && s.watch_available && !s.settings.paused && !s.settings.one_time.is_empty() && s.journal.readable && (s.manual_request.id == 0 || (s.watch_report.manual.id == s.manual_request.id && s.watch_report.manual.done)) && s.manual_request.id < std.u64.MAX {
-                s.manual_request = ManualRequest { id: s.manual_request.id + 1, paths: s.settings.one_time.clone() }
+                s.manual_request = ManualRequest { id: s.manual_request.id + 1, paths: s.settings.one_time.clone(), notices_at_start:s.settings.local_notices }
             }
         }
         .RefreshJournal => s.journal = read_journal_view(journal_for_state(s.state_path))
@@ -504,7 +545,18 @@ fn adopt_json_queue(state_path: str,db_path: str) -> u8 needs { std.sys.Fs,std.s
 }
 
 fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
-    if std.tasks.Tasks.carrier_limit() < 2 { return ui.app.run("Prime Photos — Blood Experimental",900.0,760.0,move s,draw,|mut s,move msg,mut cmds| update(mut s,move msg,mut cmds)) }
+    if std.tasks.Tasks.carrier_limit() < 2 {
+        let r=ui.app.Runner.open<ui.app.Main,Msg>()
+        defer r.close()
+        let opened=false
+        loop {
+            let more=r.next(mut s,|st,mut sh| { sh.window_with(ui.app.MAIN,"Prime Photos — Blood Experimental",window_spec(st)) },|_id,st,mut v| draw(st,mut v),|mut st,move msg,mut cmds| update(mut st,move msg,mut cmds))
+            if r.is_open(ui.app.MAIN) { opened=true }
+            if !more || !opened { break }
+        }
+        if opened { return 0u8 }
+        return 2u8
+    }
     let c = std.sync.Shared.new_mutex(WatchControl { settings: s.settings.clone() })
     defer c.release_mutex()
     scope {
@@ -520,6 +572,7 @@ fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, 
             let snap = watch_snapshot(c)
             if snap.report != s.watch_report {
                 if snap.report.prepared != s.watch_report.prepared || snap.report.manual.created != s.watch_report.manual.created || snap.report.manual.id != s.watch_report.manual.id || snap.report.manual.done != s.watch_report.manual.done { journal_dirty = true }
+                notice_completed_manual(mut s,snap.report.manual)
                 s.watch_report = snap.report
                 r.invalidate_all()
             }
@@ -531,7 +584,7 @@ fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, 
             }
             if task.is_finished() && s.watch_available { s.watch_available = false; s.watch_requested = false; r.invalidate_all() }
             r.set_idle_wait_ms(if s.watch_requested || s.watch_report.phase != .Stopped || (s.manual_request.id != 0 && (s.watch_report.manual.id != s.manual_request.id || !s.watch_report.manual.done)) { 250u64 } else { 1000u64 })
-            let more = r.next(mut s,|_s,mut sh| { sh.window(ui.app.MAIN,"Prime Photos — Blood Experimental",900.0,760.0) },|_id,st,mut v| draw(st,mut v),|mut st,move msg,mut cmds| update(mut st,move msg,mut cmds))
+            let more = r.next(mut s,|st,mut sh| { sh.window_with(ui.app.MAIN,"Prime Photos — Blood Experimental",window_spec(st)) },|_id,st,mut v| draw(st,mut v),|mut st,move msg,mut cmds| update(mut st,move msg,mut cmds))
             if r.is_open(ui.app.MAIN) { opened = true }
             c.with_mutex(|mut x| { x.requested = s.watch_requested && s.writable; x.settings = s.settings.clone(); x.manual_request = if s.writable { s.manual_request.clone() } else { ManualRequest {} } })
             if !more || !opened { break }

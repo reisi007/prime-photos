@@ -21,6 +21,8 @@ pub struct Settings {
     schema: u64 = 1
     german: bool = true
     paused: bool = false
+    appearance: str = "dark"
+    local_notices: bool = false
     dedup_default: bool = true
     conflict_default: ConflictPolicy = .Replace
     targets: Vec<Target> = []
@@ -35,7 +37,7 @@ pub fn valid_source(path: str) -> bool {
 }
 
 pub fn valid_state(s: Settings) -> bool {
-    if s.schema != 1 || s.targets.len() > MAX_TARGETS || s.one_time.len() > MAX_QUEUE { return false }
+    if (s.appearance!="dark" && s.appearance!="light" && s.appearance!="system") || s.schema != 1 || s.targets.len() > MAX_TARGETS || s.one_time.len() > MAX_QUEUE { return false }
     let seen = Set.new<str>()
     for target in s.targets {
         if !valid_source(target.path) || !seen.insert(target.path.clone()) || (target.content_filter != "photos" && target.content_filter != "videos" && target.content_filter != "photosandvideo") { return false }

@@ -402,3 +402,17 @@ documentation for other platforms).
 
 For rollback, quit the experiment and start the original Rust app from
 its unchanged profile. The experiment files and marker are separate.
+
+The experimental desktop now supports explicit light/dark appearance
+preferences, including a dark fallback for a copied `system` preference
+(the pinned toolkit does not yet expose system-appearance observation).
+The window declaration and palette use the selected appearance. Explicit
+local preparation notifications are opt-in and count-only, not upload
+success notifications. A completed manual selection is announced at most
+once in the current UI session; opt-in is required when the request starts and remains enabled until completion. No retroactive notification when enabling later.
+The extra experiment preference in an owned TOML copy is named
+`blood_local_preparation_notices`; original upload notification settings
+remain unchanged. The pinned Windows/Linux desktop notification backends
+may report unsupported. Real macOS notification display still needs the
+separate test bundle and local verification. Tray, login-item/autostart,
+and real Amazon operations are not provided by this change.
