@@ -410,6 +410,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let .Some(base) = std.sys.state_dir() else { return 1 }
         let dir = std.path.join_in(std.path.host_flavor(),base,"prime-photos-blood-experiment")
         std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return 1 }
+        let instance_path = std.path.join_in(std.path.host_flavor(),dir,"desktop-instance")
+        let acquired = std.sys.Fs.try_lock_path(instance_path,.Exclusive) catch { std.sys.IoError { .. } => return 1 }
+        let .Some(instance) = move acquired else { return 3u8 }
+        defer std.sys.Fs.Lock.release(move instance)
         let s = initial(std.path.join_in(std.path.host_flavor(),dir,"state.json"))
         if args.len() == 1 { s.draft = args[0].clone() }
         run_watching_ui(move s,std.path.join_in(std.path.host_flavor(),dir,"journal.json"))

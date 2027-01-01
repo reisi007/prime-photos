@@ -72,7 +72,8 @@ is verified here.
 | Credential/keychain and authenticated transport | Not implemented; Blood is pre-alpha, crypto/TLS unaudited |
 | File watcher and local background preparation | Explicit opt-in local watcher, durable journal; no remote transport |
 | Background upload, tray, notifications, start at login | Not implemented |
-| Single instance, theme/assets, native packaging/signing | Not implemented |
+| Single instance | Isolated native process lock; second instance exits (no focus IPC) |
+| Theme/assets, native packaging/signing | Not implemented |
 | Real platform window/picker/rendering | Not verified; Linux picker is unsupported upstream; headless tests only |
 
 The synchronous scans and optimistic state-change detection are not a
@@ -211,3 +212,15 @@ or provider attempts, and unmodified originals. Actual native platform windows,
 tray and real external account/upload workflows remain unverified.
 
 Verified Linux x86_64: frozen check, 0 lint findings, 38/38 native tests, CLI PNG smoke, native CLI and desktop binary builds (175,840 and 2,154,952 bytes).
+
+
+## Single-instance protection
+
+The experiment takes a native process-bound exclusive lock inside its own
+state directory before initializing local state, UI or watcher. A second
+instance exits with code 3; OS release permits reopening and the lock file is
+never removed. It does not activate the existing Rust app, focus an existing
+window, or change any production app settings. The existing Rust profile is
+untouched. Actual Linux native tests: 39/39; full binary smoke while a second
+process held the synthetic state-dir lock exited 3 without creating state or
+journal files. macOS/Windows real platform behavior still requires local testing.

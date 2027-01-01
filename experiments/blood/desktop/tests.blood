@@ -260,3 +260,21 @@ test "native worker explicitly starts, parks while paused and prepares only appr
         assert std.sys.Fs.read_text(ignored)? == "outside fixture"
     }
 }
+
+test "desktop instance lock excludes a second launch and allows reopening after close" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.with_prefix("prime_desktop_instance")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let slot = temp.join("desktop-instance")?
+        let acquired = std.sys.Fs.try_lock_path(slot,.Exclusive)?
+        let .Some(first) = move acquired else { assert false; return }
+        let second = std.sys.Fs.try_lock_path(slot,.Exclusive) catch { std.sys.IoError { .. } => { std.sys.Fs.Lock.release(move first); assert false; return } }
+        if move second is .Some(duplicate) { std.sys.Fs.Lock.release(move duplicate); std.sys.Fs.Lock.release(move first); assert false; return }
+        std.sys.Fs.Lock.release(move first)
+        let again = std.sys.Fs.try_lock_path(slot,.Exclusive)?
+        let .Some(reopened) = move again else { assert false; return }
+        std.sys.Fs.Lock.release(move reopened)
+        let sentinel = temp.join(".desktop-instance.lock")?
+        assert std.sys.Fs.lstat(sentinel)?.kind == .File
+    }
+}
