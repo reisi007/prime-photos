@@ -40,7 +40,7 @@ jobs:
           fetch-depth: 0
 
       - name: Ratchet gates
-        uses: all-the-rest/ratchet-cli@bd9fd98a3fe97bbed64b89db54e6171364fa8005 # v1
+        uses: all-the-rest/ratchet-cli@d869a48e18f2a8f9261bbddfa1dd7dfc976d3d2d # v1
         with:
           mode: validate
           version: v0.8.0
