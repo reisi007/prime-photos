@@ -2,8 +2,8 @@
 
 Isolated native desktop port of the local planning and settings workflow, not
 yet a replacement for the Rust/Rune backup app. It does not access Amazon
-Photos, credentials, the existing Prime Photos configuration, photo contents,
-or network transport.
+Photos, credentials, the existing Prime Photos configuration,
+or network transport. Explicitly selected local photos may be read to compute a content identity.
 
 ## Toolchain
 
@@ -70,7 +70,8 @@ is verified here.
 | State safety | Private isolated atomic replacement; invalid/externally changed state rejects edits |
 | Amazon sign-in, actual upload, remote account sync | Not implemented |
 | Credential/keychain and authenticated transport | Not implemented; Blood is pre-alpha, crypto/TLS unaudited |
-| File watcher, background upload, tray, notifications, start at login | Not implemented |
+| File watcher and local background preparation | Explicit opt-in local watcher, durable journal; no remote transport |
+| Background upload, tray, notifications, start at login | Not implemented |
 | Single instance, theme/assets, native packaging/signing | Not implemented |
 | Real platform window/picker/rendering | Not verified; Linux picker is unsupported upstream; headless tests only |
 
@@ -185,3 +186,28 @@ Verification: 19 locked dependencies verified; frozen check and lint (0 findings
 35/35 native tests including the real native watcher, synthetic PNG CLI smoke,
 and native CLI/desktop binary builds all passed. Sizes unchanged from previous
 slice (176,160 and 1,471,752 bytes).
+
+
+## Native desktop watcher lifecycle
+
+The desktop now has explicit Start/Stop controls for local monitoring. A scoped
+worker owns the native watcher, with local journal preparation outside the UI
+event loop. It watches only the currently enabled configured roots, parks work
+while paused, rebuilds on configuration/native changes, and checks current
+configuration before preparing each file. A single ongoing local scan or
+fingerprint can finish before Stop/shutdown completes; no provider call occurs.
+If the runtime cannot supply two carriers, the manual local interface remains
+available rather than blocking its event loop.
+
+The experiment persists local plans to its isolated journal.json. Repeated
+observations of the same active identity/options do not create another job.
+An unattempted stale plan can be replaced atomically. Already attempted or
+uncertain entries cannot be silently replaced. Disabling/removing a root stops
+new preparation; earlier journal entries remain local history and must not
+imply ongoing authorization for any future real sender. No transport is enabled.
+The native worker regression uses temporary synthetic files and verifies
+explicit start, pause/resume, exactly two prepared paths, no outside access
+or provider attempts, and unmodified originals. Actual native platform windows,
+tray and real external account/upload workflows remain unverified.
+
+Verified Linux x86_64: frozen check, 0 lint findings, 38/38 native tests, CLI PNG smoke, native CLI and desktop binary builds (175,840 and 2,154,952 bytes).

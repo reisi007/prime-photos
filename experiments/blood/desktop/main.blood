@@ -26,6 +26,8 @@ enum Msg {
     PlanDraft
     ClearQueue
     ToggleDetails
+    StartWatch
+    StopWatch
 }
 
 struct State {
@@ -42,6 +44,9 @@ struct State {
     edit_dedup: bool = true
     edit_conflict: prime_scan.ConflictPolicy = .Replace
     missing: Vec<str> = []
+    watch_available: bool = false
+    watch_requested: bool = false
+    watch_report: WatchReport = WatchReport {}
 }
 
 fn tr(s: State, de: str, en: str) -> str {
@@ -100,6 +105,23 @@ fn draw_edit(s: State, mut v: ui.View<Msg>) {
 fn draw_backups(s: State, mut v: ui.View<Msg>) {
     let muted = v.style(ui.Style { color: .Some(ui.Theme.dark().muted) })
     v.text("notice", tr(s, "Lokale Planung · keine Amazon-Anmeldung · es wird nichts hochgeladen", "Local planning · no Amazon sign-in · nothing is uploaded"), muted)
+    if s.watch_available {
+        v.row("watch-controls",ui.Box { gap: 6.0 }) { mut v =>
+            if s.watch_requested { v.button("watch-stop",tr(s,"Überwachung stoppen","Stop watching"),.StopWatch) }
+            else if s.writable && watch_has_roots(s.settings) { v.button("watch-start",tr(s,"Lokale Überwachung starten","Start local watching"),.StartWatch) }
+        }
+        let phase = match s.watch_report.phase {
+            .Stopped => tr(s,"Gestoppt","Stopped")
+            .Starting => tr(s,"Wird gestartet","Starting")
+            .Watching => tr(s,"Ordner werden überwacht","Watching folders")
+            .Paused => tr(s,"Pausiert","Paused")
+            .Preparing => tr(s,"Lokale Vorbereitung","Preparing locally")
+            .Blocked => tr(s,"Vorbereitung wartet (Datei/Journal prüfen)","Preparation blocked (check file/journal)")
+            .Recovering => tr(s,"Überwachung wird erneuert","Reconnecting watcher")
+        }
+        v.text("watch-progress","${phase} · ${s.watch_report.prepared} ${tr(s,"neu vorbereitet","newly prepared")} · ${s.watch_report.missing} ${tr(s,"fehlende Ziele","missing roots")}",muted)
+    } else { v.text("watch-unavailable",tr(s,"Automatische Überwachung nicht verfügbar","Automatic watching unavailable"),muted) }
+
     v.row("source", ui.Box { gap: 6.0 }) { mut v =>
         v.field("path", tr(s, "Ordnerpfad", "Folder path"), s.draft, ui.FieldSpec {}, |move text| .Draft(move text))
         v.button("browse", tr(s, "Ordner wählen", "Choose folder"), .ChooseFolder)
@@ -338,6 +360,8 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
                 }
             }
         }
+        .StartWatch => { if s.watch_available && s.writable && watch_has_roots(s.settings) { s.watch_requested = true } }
+        .StopWatch => s.watch_requested = false
         .TogglePause => { let candidate = s.settings.clone(); candidate.paused = !candidate.paused; commit(mut s, candidate) }
         .ToggleLanguage => { let candidate = s.settings.clone(); candidate.german = !candidate.german; commit(mut s, candidate) }
         .ClearQueue => { let candidate = s.settings.clone(); candidate.one_time.clear(); commit(mut s, candidate) }
@@ -353,17 +377,41 @@ fn initial(path: str) -> State needs { std.sys.Fs } {
     }
 }
 
+fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    if std.tasks.Tasks.carrier_limit() < 2 { return ui.app.run("Prime Photos — Blood Experimental",900.0,760.0,move s,draw,|mut s,move msg,mut cmds| update(mut s,move msg,mut cmds)) }
+    let c = std.sync.Shared.new_mutex(WatchControl { settings: s.settings.clone() })
+    defer c.release_mutex()
+    scope {
+        let task = fork { watch_worker(c,journal_path) }
+        c.with_mutex(|mut x| { x.ui_ready = true })
+        s.watch_available = !task.is_finished()
+        let r = ui.app.Runner.open<ui.app.Main,Msg>()
+        defer r.close()
+        let opened = false
+        loop {
+            let snap = watch_snapshot(c)
+            if snap.report != s.watch_report { s.watch_report = snap.report; r.invalidate_all() }
+            if task.is_finished() && s.watch_available { s.watch_available = false; s.watch_requested = false; r.invalidate_all() }
+            r.set_idle_wait_ms(if s.watch_requested || s.watch_report.phase != .Stopped { 250u64 } else { 1000u64 })
+            let more = r.next(mut s,|_s,mut sh| { sh.window(ui.app.MAIN,"Prime Photos — Blood Experimental",900.0,760.0) },|_id,st,mut v| draw(st,mut v),|mut st,move msg,mut cmds| update(mut st,move msg,mut cmds))
+            if r.is_open(ui.app.MAIN) { opened = true }
+            c.with_mutex(|mut x| { x.requested = s.watch_requested && s.writable; x.settings = s.settings.clone() })
+            if !more || !opened { break }
+        }
+        c.with_mutex(|mut x| { x.exit = true; x.requested = false })
+        task.join_ok()
+        if opened { 0u8 } else { 2u8 }
+    }
+}
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let args = std.os.args()
         if args.len() > 1 { return 1 }
         let .Some(base) = std.sys.state_dir() else { return 1 }
-        let dir = std.path.join_in(std.path.host_flavor(), base, "prime-photos-blood-experiment")
+        let dir = std.path.join_in(std.path.host_flavor(),base,"prime-photos-blood-experiment")
         std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return 1 }
-        let path = std.path.join_in(std.path.host_flavor(), dir, "state.json")
-        let s = initial(path)
+        let s = initial(std.path.join_in(std.path.host_flavor(),dir,"state.json"))
         if args.len() == 1 { s.draft = args[0].clone() }
-        ui.app.run("Prime Photos — Blood Experimental", 900.0, 760.0, move s, draw,
-            |mut s, move msg, mut cmds| update(mut s, move msg, mut cmds))
+        run_watching_ui(move s,std.path.join_in(std.path.host_flavor(),dir,"journal.json"))
     }
 }

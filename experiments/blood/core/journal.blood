@@ -313,3 +313,34 @@ fn preflight_room(j: BackupJournal, item: JournalItem, max_count: u64, max_bytes
     if !exists && j.accepted.len() >= max_count { return false }
     std.json.encode(j).len() <= max_bytes - reserve
 }
+
+@derive(Copy, Eq)
+pub enum WatchPrepare {
+    Created { id: u64 }
+    AlreadyPrepared { id: u64 }
+    Blocked
+}
+
+// Repeated watcher observations only prepare one local job for the same source
+// and identity. An unattempted stale job can be replaced atomically.
+pub fn prepare_watched_photo(path: str, scope: str, source: str, dedup: bool, policy: ConflictPolicy) -> Result<WatchPrepare, JournalError> needs { std.sys.Fs } {
+    if !valid_source(source) { return .Err(.Invalid) }
+    let lock = "${path}.lock"
+    std.sys.Fs.with_lock(lock, std.os.FlockMode.Exclusive, || -> Result<WatchPrepare, JournalError> {
+        let j = match move read_journal(path,scope) { .Ok(value) => move value, .Err(e) => return .Err(e) }
+        let normalized = std.path.normalize_in(std.path.host_flavor(),source)
+        let .Ok(identity) = fingerprint_source(normalized) else { return .Err(.SourceChanged) }
+        for i in 0..j.items.len() {
+            if j.items[i].source != normalized || !active(j.items[i].status) { continue }
+            if j.items[i].identity == identity && j.items[i].dedup == dedup && j.items[i].policy == policy {
+                return .Ok(.AlreadyPrepared { id: j.items[i].id })
+            }
+            if j.items[i].status is .Pending && j.items[i].attempts == 0 {
+                j.items[i].status = .SourceStale
+            } else { return .Ok(.Blocked) }
+        }
+        let id = match move append_prepared(mut j,normalized,identity,dedup,policy) { .Ok(value) => value, .Err(e) => return .Err(e) }
+        if write_journal(path,j) is .Err(e) { return .Err(e) }
+        .Ok(.Created { id })
+    }) catch { std.sys.IoError { .. } => .Err(.Unreadable) }
+}

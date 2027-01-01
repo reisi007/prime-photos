@@ -187,3 +187,76 @@ test "reveal uses configured target and reports unsupported host" {
         assert s.status.contains("nicht verfügbar")
     }
 }
+
+test "watch start is explicit and requires an enabled target" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/approved")?
+        let s = initial("/state.json")
+        let cmds = ui.Cmds.new<Msg>()
+        s.watch_available = true
+        update(mut s,.StartWatch,mut cmds)
+        assert !s.watch_requested
+        s.draft = "/approved"
+        update(mut s,.AddFolder,mut cmds)
+        assert !s.watch_requested
+        update(mut s,.StartWatch,mut cmds)
+        assert s.watch_requested
+        assert !initial("/state.json").watch_requested
+        update(mut s,.StopWatch,mut cmds)
+        assert !s.watch_requested
+    }
+}
+fn prepared_count(path: str) -> u64 needs { std.sys.Fs } {
+    match move prime_scan.read_journal(path,"local-preparation") { .Ok(j) => j.items.len(), .Err(_) => 99999u64 }
+}
+test "native worker explicitly starts, parks while paused and prepares only approved local photos" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("prime_desktop_worker")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("approved")?
+        let outside = temp.join("outside")?
+        let first = temp.join("approved/first.png")?
+        let second = temp.join("approved/second.png")?
+        let ignored = temp.join("outside/ignored.png")?
+        let journal = temp.join("journal.json")?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.Fs.write(first,b"synthetic one")?
+        std.sys.Fs.write(ignored,b"outside fixture")?
+        let settings = prime_scan.Settings {}
+        assert prime_scan.add_target(mut settings,root)
+        let c = std.sync.Shared.new_mutex(WatchControl { settings })
+        defer std.sync.Shared.release_mutex(move c)
+        assert std.tasks.Tasks.carrier_limit() >= 2
+        scope {
+            let task = fork { watch_worker(c,journal) }
+            defer c.with_mutex(|mut x| { x.exit = true; x.requested = false })
+            c.with_mutex(|mut x| { x.ui_ready = true })
+            assert !task.is_finished()
+            watch_wait()
+            assert prepared_count(journal) == 0
+            c.with_mutex(|mut x| { x.requested = true })
+            for _i in 0..40u64 { if prepared_count(journal) == 1 { break }; watch_wait() }
+            assert prepared_count(journal) == 1
+            c.with_mutex(|mut x| { x.settings.paused = true })
+            for _i in 0..40u64 { if watch_snapshot(c).report.phase == .Paused { break }; watch_wait() }
+            assert watch_snapshot(c).report.phase == .Paused
+            let written = true
+            std.sys.Fs.write(second,b"synthetic two") catch { std.sys.IoError { .. } => written = false }
+            assert written
+            for _i in 0..4u64 { watch_wait() }
+            assert prepared_count(journal) == 1
+            c.with_mutex(|mut x| { x.settings.paused = false })
+            for _i in 0..40u64 { if prepared_count(journal) == 2 { break }; watch_wait() }
+            assert prepared_count(journal) == 2
+            c.with_mutex(|mut x| { x.exit = true; x.requested = false })
+            std.tasks.Task.join_ok(move task)
+        }
+        let .Ok(j) = prime_scan.read_journal(journal,"local-preparation") else { assert false; return }
+        assert j.items.len() == 2 && j.accepted.is_empty()
+        for item in j.items { assert item.status == .Pending && item.attempts == 0; assert item.source == first || item.source == second }
+        assert std.sys.Fs.read_text(first)? == "synthetic one"
+        assert std.sys.Fs.read_text(second)? == "synthetic two"
+        assert std.sys.Fs.read_text(ignored)? == "outside fixture"
+    }
+}

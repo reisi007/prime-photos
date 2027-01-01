@@ -1,0 +1,113 @@
+namespace prime_desktop
+
+@derive(Copy, Eq)
+enum WatchPhase { Stopped, Starting, Watching, Paused, Preparing, Blocked, Recovering }
+
+@derive(Copy, Eq)
+struct WatchReport {
+    phase: WatchPhase = .Stopped
+    prepared: u64 = 0
+    already: u64 = 0
+    missing: u64 = 0
+}
+
+struct WatchControl {
+    ui_ready: bool = false
+    requested: bool = false
+    exit: bool = false
+    settings: prime_scan.Settings
+    report: WatchReport = WatchReport {}
+}
+
+fn watch_snapshot(c: std.sync.Shared<std.sync.Mutex<WatchControl>>) -> WatchControl {
+    c.with_mutex(|mut x| WatchControl { ui_ready: x.ui_ready, requested: x.requested, exit: x.exit, settings: x.settings.clone(), report: x.report })
+}
+fn watch_status(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, phase: WatchPhase, missing: u64 = 0) {
+    c.with_mutex(|mut x| { x.report.phase = phase; x.report.missing = missing })
+}
+fn watch_count(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, created: bool) {
+    c.with_mutex(|mut x| { if created { x.report.prepared += 1 } else { x.report.already += 1 } })
+}
+fn watch_wait() needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.Duration { ns: 250000000 }) catch { std.tasks.Cancelled {} => return }
+}
+fn watch_has_roots(s: prime_scan.Settings) -> bool {
+    for t in s.targets { if t.enabled && prime_scan.valid_source(t.path) { return true } }; false
+}
+fn watch_current(c: WatchControl, attached: prime_scan.Settings) -> bool {
+    c.requested && !c.exit && c.settings.targets == attached.targets
+}
+fn watch_owner(s: prime_scan.Settings, source: str) -> Option<prime_scan.Target> {
+    for target in s.targets {
+        if !target.enabled || !prime_scan.valid_source(target.path) { continue }
+        let root = std.path.normalize_in(std.path.host_flavor(),target.path)
+        if std.path.is_under_in(std.path.host_flavor(),source,root) { return .Some(target.clone()) }
+    }; .None
+}
+fn watch_session(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, path: str, attached: prime_scan.Settings) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let pending = prime_scan.WatchPending {}
+    let cfg = watch.Config.new()
+    let w = watch.Watch.open(move cfg) catch { std.sys.IoError { .. } => { watch_status(c,.Recovering); return } }
+    defer watch.Watch.close(move w)
+    let start = watch_snapshot(c)
+    if !watch_current(start,attached) || start.settings.paused { return }
+    prime_watch_adapter.attach_enabled(mut w,mut pending,attached)
+    let next_probe = std.sys.Clock.now() + 30000000000u64
+    let next_work: u64 = 0
+    loop {
+        if std.tasks.scope_cancelled() { return }
+        let snap = watch_snapshot(c)
+        if !watch_current(snap,attached) { return }
+        let collected = prime_watch_adapter.collect(mut w,mut pending,250u64) catch { std.sys.IoError { .. } => { watch_status(c,.Recovering); return } }
+        if collected.rebuild { watch_status(c,.Recovering); return }
+        let missing: u64 = 0
+        for root in pending.roots { if !root.available { missing += 1 } }
+        if missing == pending.roots.len() { watch_wait() }
+        let latest = watch_snapshot(c)
+        if !watch_current(latest,attached) { return }
+        if latest.settings.paused { watch_status(c,.Paused,missing); continue }
+        let now = std.sys.Clock.now()
+        if now >= next_probe {
+            next_probe = now + 30000000000u64
+            if prime_watch_adapter.missing_root_returned(pending,latest.settings) { watch_status(c,.Recovering,missing); return }
+        }
+        if now < next_work { watch_status(c,.Blocked,missing); continue }
+        watch_status(c,.Watching,missing)
+        for i in 0..pending.roots.len() {
+            let current = watch_snapshot(c)
+            if !watch_current(current,attached) || current.settings.paused { break }
+            let .Some(work) = prime_scan.peek_watch_work(pending,current.settings,i) else { continue }
+            watch_status(c,.Preparing,missing)
+            let accepted = true
+            let changed = false
+            for source in work.paths {
+                let live = watch_snapshot(c)
+                if !watch_current(live,attached) || live.settings.paused { accepted = false; break }
+                let .Some(owner) = watch_owner(live.settings,source) else { accepted = false; break }
+                if std.path.normalize_in(std.path.host_flavor(),owner.path) != work.root { continue }
+                match prime_scan.prepare_watched_photo(path,"local-preparation",source,owner.dedup,owner.conflict) {
+                    .Ok(.Created { .. }) => watch_count(c,true)
+                    .Ok(.AlreadyPrepared { .. }) => watch_count(c,false)
+                    .Err(.SourceChanged) => { accepted = false; changed = true; break }
+                    .Ok(.Blocked) | .Err(_) => { accepted = false; break }
+                }
+            }
+            if changed { prime_scan.note_watch_unknown(mut pending) }
+            if !prime_scan.acknowledge_watch(mut pending,work,accepted) { next_work = std.sys.Clock.now() + 30000000000u64; break }
+        }
+    }
+}
+fn watch_worker(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, path: str) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    for _i in 0..20 { if watch_snapshot(c).ui_ready { break }; watch_wait() }
+    if !watch_snapshot(c).ui_ready { return }
+    loop {
+        if std.tasks.scope_cancelled() { return }
+        let snap = watch_snapshot(c)
+        if snap.exit { return }
+        if !snap.requested || !watch_has_roots(snap.settings) { watch_status(c,.Stopped); watch_wait(); continue }
+        if snap.settings.paused { watch_status(c,.Paused); watch_wait(); continue }
+        watch_status(c,.Starting)
+        watch_session(c,path,snap.settings)
+        watch_wait()
+    }
+}

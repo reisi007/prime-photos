@@ -2,11 +2,14 @@ Package {
     name: "prime_desktop"
     version: "0.1.0"
     entry: "prime_desktop.main"
-    caps: [.Env, .Fs]
+    caps: [.Env, .Fs, .Clock, .Scheduler]
+    ffi: Ffi {}
     deps: [
         Dep { name: "prime_scan", source: .Path { path: "../core" }, caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "prime_watch_adapter", source: .Path { path: "../watch_adapter" }, caps: [.Env, .Fs, .Clock], allow_ffi: true }
+        Dep { name: "watch", source: .Blood, caps: [.Env, .Fs, .Clock], allow_ffi: true }
     ]
 }

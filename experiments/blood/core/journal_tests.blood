@@ -165,3 +165,27 @@ test "changed source becomes terminal without blocking the next job" {
         assert std.sys.Fs.read_text(a)? == "changed"
     }
 }
+
+test "repeated watcher observation replaces only unattempted stale source" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, JournalFixture } {
+        let t = std.r#test.TempDir.with_prefix("prime_watch_prepare")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = t.join("a.jpg")?
+        let db = t.join("journal.json")?
+        std.sys.Fs.write(a,b"abc")?
+        assert prepare_watched_photo(db,"fixture",a,true,.Ask) is .Ok(.Created { id: 1u64 })
+        assert prepare_watched_photo(db,"fixture",a,true,.Ask) is .Ok(.AlreadyPrepared { id: 1u64 })
+        std.sys.Fs.write(a,b"def")?
+        assert prepare_watched_photo(db,"fixture",a,true,.Ask) is .Ok(.Created { id: 2u64 })
+        let .Ok(j) = read_journal(db,"fixture") else { assert false; return }
+        assert j.items[0].status is .SourceStale
+        assert j.items[1].status is .Pending
+        j.items[1].status = .InFlight
+        j.items[1].attempts = 1
+        assert write_journal(db,j).is_ok()
+        std.sys.Fs.write(a,b"ghi")?
+        assert prepare_watched_photo(db,"fixture",a,true,.Ask) is .Ok(.Blocked)
+        let .Ok(after) = read_journal(db,"fixture") else { assert false; return }
+        assert after.items.len() == 2 && after.items[1].status is .InFlight
+    }
+}
