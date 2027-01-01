@@ -1,0 +1,80 @@
+namespace prime_scan
+
+// Extension-only policy matches the current Prime Photos Rust scanner.
+pub fn supported_photo(path: str) -> bool {
+    let ext = std.path.extension_in(std.path.host_flavor(), path) ?? ""
+    let lower = std.text.ascii_lower_str(ext)
+    match lower {
+        "jpg" | "jpeg" | "png" | "heic" | "heif" | "tif" | "tiff" | "gif" | "webp" | "bmp" => true
+        "cr2" | "cr3" | "arw" | "nef" | "dng" | "raf" | "rw2" | "orf" | "srw" | "pef" | "3fr" | "iiq" | "erf" | "mos" | "kdc" | "dcr" | "mrw" | "raw" => true
+        _ => false
+    }
+}
+
+pub struct Scan {
+    files: Vec<str> = []
+    skipped_dirs: u64 = 0
+}
+
+// Local, read-only scan; no symlink traversal, no content modification.
+pub fn scan(root: str) -> Scan needs { std.sys.Fs } {
+    let result = Scan {}
+    let dirs = Vec.new<str>()
+    dirs.push(root.clone())
+    while !dirs.is_empty() {
+        let dir = dirs.pop() ?? ""
+        let listing = std.sys.Fs.list(dir) catch {
+            std.sys.IoError { .. } => {
+                result.skipped_dirs += 1
+                continue
+            }
+        }
+        for item in listing {
+            let path = std.path.join_in(std.path.host_flavor(), dir, item.name)
+            match item.kind {
+                .Dir => dirs.push(move path)
+                .File => { if supported_photo(path) { result.files.push(move path) } }
+                .Symlink | .Other => {}
+            }
+        }
+    }
+    result.files.sort()
+    result
+}
+
+
+test "all supported extensions and common exclusions" {
+    let extensions: Vec<str> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "gif", "webp", "bmp", "cr2", "cr3", "arw", "nef", "dng", "raf", "rw2", "orf", "srw", "pef", "3fr", "iiq", "erf", "mos", "kdc", "dcr", "mrw", "raw"]
+    for ext in extensions { assert supported_photo("photo.$ext") }
+    assert supported_photo("folder/photo.CR3")
+    assert supported_photo("portrait.JpEg")
+    assert !supported_photo("photo.xmp")
+    assert !supported_photo("photo.JPG.xmp")
+    assert !supported_photo("movie.mp4")
+    assert !supported_photo("dotless")
+    assert !supported_photo(".jpg")
+}
+
+test "recursive scan returns photos and preserves originals" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/synthetic/lower")?
+        std.sys.Fs.make_dir_all("/synthetic/not-a-file.jpg")?
+        std.sys.Fs.write("/synthetic/image.JPG", b"fixture-jpg")?
+        std.sys.Fs.write("/synthetic/lower/raw.CR3", b"fixture-raw")?
+        std.sys.Fs.write("/synthetic/lower/image.xmp", b"fixture-sidecar")?
+        std.sys.Fs.write("/synthetic/video.mp4", b"fixture-video")?
+        let report = scan("/synthetic")
+        assert report.files == ["/synthetic/image.JPG", "/synthetic/lower/raw.CR3"]
+        assert report.skipped_dirs == 0
+        assert std.sys.Fs.read_text("/synthetic/image.JPG")? == "fixture-jpg"
+        assert std.sys.Fs.read_text("/synthetic/lower/image.xmp")? == "fixture-sidecar"
+    }
+}
+
+test "missing folder is reported without modifying state" {
+    provide { std.sys.MemFs } {
+        let report = scan("/missing")
+        assert report.files.is_empty()
+        assert report.skipped_dirs == 1
+    }
+}

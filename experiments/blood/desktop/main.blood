@@ -1,0 +1,67 @@
+namespace prime_desktop
+
+@derive(Copy, Eq)
+enum Msg { ToggleDetails }
+
+struct State {
+    root: str
+    report: prime_scan.Scan
+    details: bool = true
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("title", "Prime Photos — Blood-Experiment", title)
+        v.text("notice", "Nur lokale Vorschau · kein Upload · keine Anmeldung", muted)
+        v.text("folder", s.root, ui.StyleId.none())
+        v.text("summary", "${s.report.files.len()} Fotos · ${s.report.skipped_dirs} nicht lesbare Ordner", ui.StyleId.none())
+        v.button("details", if s.details { "Dateiliste ausblenden" } else { "Dateiliste anzeigen" }, .ToggleDetails)
+        if s.details {
+            v.scroll("files", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                let limit = std.num.min(s.report.files.len(), 100u64)
+                for i in 0..limit {
+                    v.text("file${i}", s.report.files[i], ui.StyleId.none())
+                }
+                if limit < s.report.files.len() {
+                    v.text("truncated", "Weitere Dateien nicht angezeigt", muted)
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match msg {
+        .ToggleDetails => s.details = !s.details
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    provide { ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() != 1 { return 1 }
+        let root = args[0].clone()
+        let report = prime_scan.scan(root)
+        ui.app.run("Prime Photos — Blood-Experiment", 800.0, 500.0, State { root: move root, report: move report }, draw, on)
+    }
+}
+
+test "headless native scene exposes summary and toggles local file list" {
+    let state = State { root: "/synthetic", report: prime_scan.Scan { files: ["/synthetic/image.JPG"] } }
+    let scene = ui.Scene.open<Msg>(64, 800.0, 500.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    assert scene.rect_of(ui.key("root").child("summary")).is_some()
+    assert scene.rect_of(ui.key("root").child("files")).is_some()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut state, .ToggleDetails, mut cmds)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    assert !state.details
+    assert scene.rect_of(ui.key("root").child("files")).is_none()
+}

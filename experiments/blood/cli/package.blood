@@ -1,0 +1,7 @@
+Package {
+    name: "prime_cli"
+    version: "0.1.0"
+    entry: "prime_cli.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "prime_scan", source: .Path { path: "../core" }, caps: [.Fs] }]
+}

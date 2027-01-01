@@ -1,0 +1,13 @@
+namespace prime_cli
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.write_out("Usage: prime_scan FOLDER\n")?
+        return 2
+    }
+    let report = prime_scan.scan(args[0])
+    for file in report.files { std.sys.Stdio.write_out(file)?; std.sys.Stdio.write_out("\n")? }
+    std.sys.Stdio.write_out("Photos: ${report.files.len()}, unreadable folders: ${report.skipped_dirs}\n")?
+    if report.skipped_dirs > 0 { 1 } else { 0 }
+}
