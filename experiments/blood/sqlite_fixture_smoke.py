@@ -86,3 +86,18 @@ with tempfile.TemporaryDirectory(prefix='prime-blood-sqlite-') as tmp:
         assert list(db.iterdump()) == before, 'failed DDL transaction modified schema or rows'
     assert sha(conflict_original) == baseline
     print('conflicting schema: additive DDL rolled back, original unchanged')
+    wrong_dir = root / 'prime-blood-sqlite-wrongtype'
+    wrong_dir.mkdir()
+    wrong = wrong_dir / 'malformed-fixture.sqlite3'
+    with closing(sqlite3.connect(wrong)) as db, db:
+        db.executescript('''CREATE TABLE uploads(path TEXT PRIMARY KEY, md5 TEXT NOT NULL, size INTEGER NOT NULL, mtime TEXT NOT NULL, uploaded_at TEXT NOT NULL);
+        CREATE TABLE prime_fixture_marker(id INTEGER PRIMARY KEY);
+        INSERT INTO uploads VALUES('/synthetic/a.jpg','md5-a',10,'11','2027-01-01T00:00:00+00:00');''')
+    with closing(sqlite3.connect(wrong.as_uri()+'?mode=ro', uri=True)) as db:
+        before = list(db.iterdump())
+    r = subprocess.run([str(binary), str(wrong)], capture_output=True, timeout=60)
+    assert r.returncode != 0, 'incorrect legacy column type must fail closed'
+    with closing(sqlite3.connect(wrong.as_uri()+'?mode=ro', uri=True)) as db:
+        assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+        assert list(db.iterdump()) == before, 'failed validation changed schema or rows'
+    print('wrong column type: rejected without schema or row loss')

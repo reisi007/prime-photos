@@ -1,0 +1,97 @@
+namespace prime_sqlite_fixture
+
+@derive(Copy, Eq)
+pub enum RecordedOrigin { Uploaded, ContentSkip }
+
+@derive(sql.Row)
+pub struct UploadRow {
+    pub path: str
+    pub md5: str
+    pub size: i64
+    pub mtime: i64
+    pub uploaded_at: str
+    pub origin: str
+    pub node_id: Option<str>
+}
+
+fn recorded_origin(value: str) -> RecordedOrigin {
+    if value == "content_skip" { .ContentSkip } else { .Uploaded }
+}
+
+pub fn read_upload(path: str) -> Option<UploadRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT path,md5,size,mtime,uploaded_at,origin,node_id FROM uploads WHERE path=$path".query_opt<UploadRow>()?
+}
+
+pub fn should_skip(path: str, md5: str) -> Option<RecordedOrigin> needs { sql.Db } fails { sql.Error } {
+    let .Some(row) = read_upload(path)? else { return .None }
+    if row.md5 == md5 { .Some(recorded_origin(row.origin)) } else { .None }
+}
+pub fn stat_matches(path: str, size: i64, mtime: i64) -> Option<RecordedOrigin> needs { sql.Db } fails { sql.Error } {
+    if mtime == 0 { return .None }
+    let .Some(row) = read_upload(path)? else { return .None }
+    if row.size == size && row.mtime == mtime { .Some(recorded_origin(row.origin)) } else { .None }
+}
+pub fn content_seen(md5: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT 1 FROM uploads WHERE md5=$md5 LIMIT 1".scalar_opt<i64>()? is .Some(_)
+}
+
+// Only confirmed storage/content-skip outcomes, never local planning.
+pub fn record_confirmed(path: str, md5: str, size: i64, mtime: i64, uploaded_at: str, origin: RecordedOrigin, node_id: Option<str>) needs { sql.Db } fails { sql.Error } {
+    if size < 0 { fail sql.Error.Usage }
+    let label = if origin == .Uploaded { "uploaded" } else { "content_skip" }
+    let node = match node_id { .Some(value) => sql.text(value), .None => sql.null() }
+    let _ = sql.exec("INSERT INTO uploads(path,md5,size,mtime,uploaded_at,origin,node_id) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(path) DO UPDATE SET md5=excluded.md5,size=excluded.size,mtime=excluded.mtime,uploaded_at=excluded.uploaded_at,origin=excluded.origin,node_id=COALESCE(excluded.node_id,node_id)",
+        [sql.text(path),sql.text(md5),sql.int(size),sql.int(mtime),sql.text(uploaded_at),sql.text(label),move node])?
+}
+
+pub fn folder_max_mtime(path: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT max_mtime FROM folder_scan WHERE path=$path".scalar_opt<i64>()?
+}
+
+pub fn record_completed_scan(path: str, max_mtime: i64, scanned_at: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO folder_scan(path,max_mtime,scanned_at) VALUES($path,$max_mtime,$scanned_at) ON CONFLICT(path) DO UPDATE SET max_mtime=excluded.max_mtime,scanned_at=excluded.scanned_at".exec()?
+}
+
+pub fn replace_queue(display: str, files: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"DELETE FROM one_time_queue")?
+        let position: i64 = 0
+        for path in files {
+            let _ = tx.exec(sql"INSERT INTO one_time_queue(position,display_path,path) VALUES($position,$display,$path)")?
+            position += 1
+        }
+    })?
+}
+
+pub fn clear_finished_queue() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM one_time_queue".exec()?
+}
+
+test "local queue and confirmed upload history stay separate" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        ensure_schema()?
+        let files: Vec<str> = ["/synthetic/b.jpg","/synthetic/a.jpg"]
+        replace_queue("/synthetic",files)?
+        assert read_queue()?[0].path == "/synthetic/b.jpg"
+        assert read_queue()?[1].path == "/synthetic/a.jpg"
+        assert read_upload("/synthetic/a.jpg")? is .None
+        assert !content_seen("hash-a")?
+        assert folder_max_mtime("/synthetic")? is .None
+        record_confirmed("/synthetic/a.jpg","hash-a",1,42,"2027-01-01",.Uploaded,.Some("fixture-node"))?
+        assert should_skip("/synthetic/a.jpg","hash-a")? == .Some(.Uploaded)
+        assert should_skip("/synthetic/a.jpg","hash-b")? is .None
+        assert stat_matches("/synthetic/a.jpg",1,0)? is .None
+        record_confirmed("/synthetic/a.jpg","hash-a",1,42,"2027-01-02",.ContentSkip,.None)?
+        let .Some(row) = read_upload("/synthetic/a.jpg")? else { assert false; return }
+        assert row.origin == "content_skip" && row.node_id == .Some("fixture-node")
+        assert should_skip("/synthetic/a.jpg","hash-a")? == .Some(.ContentSkip)
+        record_confirmed("/synthetic/a.jpg","hash-a",1,42,"2027-01-03",.ContentSkip,.Some("fixture-node-new"))?
+        let .Some(updated) = read_upload("/synthetic/a.jpg")? else { assert false; return }
+        assert updated.node_id == .Some("fixture-node-new")
+        record_completed_scan("/synthetic",42,"2027-01-01")?
+        assert folder_max_mtime("/synthetic")? == .Some(42)
+        clear_finished_queue()?
+        assert read_queue()?.is_empty()
+        assert content_seen("hash-a")?
+    }
+}

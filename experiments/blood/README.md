@@ -274,3 +274,20 @@ whole-schema compatibility still need implementation and verification.
 Final native workspace verification on Linux: 43/43 tests, 0 lint findings,
 including four TOML fixture tests and all earlier watcher/single-instance
 checks. The separate SQLite smoke additionally proves four cross-engine cases.
+
+## Existing SQLite operational semantics (isolated candidate)
+
+The native storage fixture now provides functions matching existing local
+history lookups, path/content dedup, size/mtime checks (unknown time is never
+a hit), confirmed outcome upsert and node-binding preservation, completed scan
+watermarks, and atomic replacement/clear of the ordered one-time queue. Pending
+local preparation is deliberately separate from confirmed history. These are
+ordinary synthetic fixture operations, not a live-app storage cutover. The
+schema gate additionally checks known column types, nullability, primary keys,
+origin default and the expected MD5 index column. It rejects a wrong type or
+unknown represented column layout instead of rewriting tables. More complete
+production schema and concurrent-engine/WAL validation remains necessary before
+any real profile is opened or changed. No cloud account or secure-store access.
+
+Verified Linux: frozen check, 0 lint findings, 44/44 native tests and five
+cross-engine cases all passed.
