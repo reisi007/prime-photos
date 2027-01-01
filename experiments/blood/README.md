@@ -158,3 +158,30 @@ platform window and end-to-end verification.
 Verified Linux x86_64: frozen check, 0 lint findings, 29/29 native tests, native
 PNG CLI smoke with originals unchanged, CLI ELF 176,160 bytes and native desktop
 ELF 1,471,752 bytes. Native display backend/macOS/Windows not verified.
+
+## Native filesystem watcher adapter
+
+The official pinned `watch` package now has an isolated adapter with no
+production entrypoint. It watches only the enabled configured roots, receives
+native OS events, accumulates bounded pending paths while paused, and marks
+roots for an explicit complete rescan after overflow, unknown path attribution,
+directory events, or missing-root restoration. A root deletion also invalidates the native binding and requests reattachment. A work generation is only
+acknowledged after all paths are explicitly accepted by the caller; new events
+or an incomplete scan retain pending work. The root set is reconciled when the
+caller closes and reopens the watcher. No remote or local photo deletion occurs.
+
+The native Linux test watches a temporary synthetic directory, observes a real
+OS notification, parks it during pause, and verifies the resumed scan and
+unchanged bytes. Additional memory tests cover scope, generation, overflow,
+missing/restored roots, configuration removal, sidecars and new subdirectories.
+The adapter is not yet attached to the desktop event loop or persistent worker.
+It needs a dedicated lifecycle owner and durable journal integration before
+background support is complete. Native macOS/Windows watcher execution and
+actual desktop/tray remain unverified. Only the isolated watcher package has
+its required Clock/Env/Fs and upstream read-only FFI grants; neither existing
+CLI nor desktop entrypoint is wired to it, and there is no Net capability.
+
+Verification: 19 locked dependencies verified; frozen check and lint (0 findings),
+35/35 native tests including the real native watcher, synthetic PNG CLI smoke,
+and native CLI/desktop binary builds all passed. Sizes unchanged from previous
+slice (176,160 and 1,471,752 bytes).

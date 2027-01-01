@@ -1,0 +1,67 @@
+namespace prime_watch_adapter
+
+@derive(Copy)
+pub struct CollectResult {
+    events: u64
+    overflows: u64
+    rebuild: bool
+}
+
+// The caller must own a fresh Watch, already explicitly authorized for the
+// current Settings. When target set changes, close old Watch FIRST, then call
+// this on a fresh Watch. No new roots are watched without configured consent.
+pub fn attach_enabled(mut w: watch.Watch, mut state: prime_scan.WatchPending, settings: prime_scan.Settings) needs { std.os.Libc, std.sys.Fs } {
+    prime_scan.reconcile_config(mut state,settings)
+    for i in 0..state.roots.len() {
+        let root = state.roots[i].path.clone()
+        let present = std.sys.Fs.lstat(root) catch { std.sys.IoError { .. } => {
+            prime_scan.bind_watch(mut state,i,.None,false)
+            continue
+        } }
+        if present.kind != .Dir {
+            prime_scan.bind_watch(mut state,i,.None,false)
+            continue
+        }
+        let id = w.attach(root)
+        prime_scan.bind_watch(mut state,i,id,id.is_some())
+    }
+}
+
+// One bounded native pump. This receives actual OS events without reading any
+// photo bytes. A native descriptor error is returned, never mistaken for a
+// healthy empty poll. The composition worker rebuilds on error or overflow.
+pub fn collect(mut w: watch.Watch, mut state: prime_scan.WatchPending, wait_ms: u64) -> CollectResult needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let before: u64 = 0
+    for root in state.roots { if root.available { before += 1 } }
+    let events: Vec<watch.Event> = []
+    let overflows: Vec<watch.Overflow> = []
+    let count = w.next_batch(mut events,std.num.min(wait_ms,1000u64))?
+    let dropped = w.take_overflow(mut overflows)
+    for e in events {
+        let kind: prime_scan.LocalWatchKind = match e.kind { .Create => .Create, .Update => .Update, .Delete => .Delete }
+        if !prime_scan.note_watch_event(mut state,e.path,kind) { prime_scan.note_watch_unknown(mut state) }
+    }
+    for o in overflows {
+        if !prime_scan.note_watch_overflow(mut state,o.root_id) { prime_scan.note_watch_unknown(mut state) }
+    }
+    let errors = w.watch_errors()
+    if errors > 0 { prime_scan.note_watch_unknown(mut state) }
+    let after: u64 = 0
+    for root in state.roots { if root.available { after += 1 } }
+    CollectResult { events: count, overflows: dropped, rebuild: dropped > 0 || errors > 0 || after < before }
+}
+
+// Metadata-only check reserved for previously failed/missing roots; run on a
+// paced supervisor tick (e.g. original 30s), not a full scan/polling duplicate.
+// A restored root triggers watcher rebuild and full rescan. Nothing is opened
+// while paused or for any no-longer-enabled root.
+pub fn missing_root_returned(state: prime_scan.WatchPending, settings: prime_scan.Settings) -> bool needs { std.sys.Fs } {
+    if settings.paused { return false }
+    for root in state.roots {
+        if !root.available && prime_scan.watch_root_enabled(settings,root.path) {
+            let stat = std.sys.Fs.lstat(root.path) catch { std.sys.IoError { .. } => continue }
+            if stat.kind == .Dir { return true }
+        }
+    }
+    false
+}

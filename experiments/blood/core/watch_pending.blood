@@ -1,0 +1,181 @@
+namespace prime_scan
+
+pub const MAX_PENDING_WATCH_PATHS: u64 = 10000
+
+@derive(Copy, Eq)
+pub enum LocalWatchKind { Create, Update, Delete }
+
+pub struct PendingRoot {
+    path: str
+    native_id: Option<u32> = .None
+    available: bool = false
+    full: bool = true
+    revision: u64 = 0
+    paths: Vec<str> = []
+}
+
+pub struct WatchPending { roots: Vec<PendingRoot> = [] }
+
+fn mark_full(mut root: PendingRoot) {
+    root.full = true
+    root.paths.clear()
+    root.revision += 1
+}
+
+pub fn configured_watch(settings: Settings) -> WatchPending {
+    let state = WatchPending {}
+    for t in settings.targets {
+        if !t.enabled || !valid_source(t.path) { continue }
+        let path = std.path.normalize_in(std.path.host_flavor(), t.path)
+        let exists = false
+        for r in state.roots { if r.path == path { exists = true } }
+        if !exists && state.roots.len() < MAX_TARGETS {
+            state.roots.push(PendingRoot { path: move path })
+        }
+    }
+    state
+}
+
+// Called after closing the old native watcher; keep pending work only for roots
+// still explicitly enabled. Reattach means full recovery scan, not stale root ID.
+pub fn reconcile_config(mut state: WatchPending, settings: Settings) {
+    let fresh = configured_watch(settings)
+    for i in 0..fresh.roots.len() {
+        for old in state.roots {
+            if old.path == fresh.roots[i].path {
+                fresh.roots[i].revision = old.revision
+                fresh.roots[i].full = old.full
+                fresh.roots[i].paths = old.paths.clone()
+            }
+        }
+        mark_full(mut fresh.roots[i])
+    }
+    state.roots = move fresh.roots
+}
+
+pub fn bind_watch(mut state: WatchPending, i: u64, id: Option<u32>, available: bool) {
+    if i >= state.roots.len() { return }
+    if state.roots[i].available != available || state.roots[i].native_id != id { mark_full(mut state.roots[i]) }
+    state.roots[i].native_id = id
+    state.roots[i].available = available
+}
+
+fn under_root(path: str, root: str) -> bool {
+    path == root || std.path.is_under_in(std.path.host_flavor(), path, root)
+}
+
+// Pure event reconciliation; no metadata lookup while paused. Non-photo create/update
+// events may refer to a directory; defer that classification until the worker resumes.
+pub fn note_watch_event(mut state: WatchPending, raw: str, kind: LocalWatchKind) -> bool {
+    if !valid_source(raw) { return false }
+    let path = std.path.normalize_in(std.path.host_flavor(), raw)
+    let matched = false
+    for i in 0..state.roots.len() {
+        if !under_root(path,state.roots[i].path) { continue }
+        matched = true
+        if path == state.roots[i].path || kind == .Delete {
+            if path == state.roots[i].path && kind == .Delete {
+                // The native handle may no longer follow the configured path.
+                state.roots[i].native_id = .None
+                state.roots[i].available = false
+            }
+            mark_full(mut state.roots[i])
+            continue
+        }
+        state.roots[i].revision += 1
+        if state.roots[i].full { continue }
+        if state.roots[i].paths.contains(path) { continue }
+        let total: u64 = 0
+        for root in state.roots { total += root.paths.len() }
+        if total >= MAX_PENDING_WATCH_PATHS { mark_full(mut state.roots[i]) }
+        else { state.roots[i].paths.push(path.clone()) }
+    }
+    matched
+}
+
+pub fn note_watch_overflow(mut state: WatchPending, id: u32) -> bool {
+    let matched = false
+    for i in 0..state.roots.len() {
+        if state.roots[i].native_id == .Some(id) {
+            mark_full(mut state.roots[i])
+            matched = true
+        }
+    }
+    matched
+}
+
+pub fn note_watch_unknown(mut state: WatchPending) {
+    // Native watcher may return an actual canonical pathname (e.g. macOS
+    // Unicode/case spelling) not lexically attributable. Do not open it;
+    // only mark already configured roots dirty.
+    for i in 0..state.roots.len() { mark_full(mut state.roots[i]) }
+}
+
+pub fn watch_root_enabled(settings: Settings, root: str) -> bool {
+    for t in settings.targets {
+        if t.enabled && valid_source(t.path) && std.path.normalize_in(std.path.host_flavor(), t.path) == root { return true }
+    }
+    false
+}
+
+pub struct WatchWork {
+    root: str
+    revision: u64
+    full: bool
+    paths: Vec<str>
+    complete: bool
+}
+
+// Metadata only, scoped to approved root. Precise photo event paths are never
+// opened through symlink ancestors. Root and all parents must still be dirs.
+fn parents_in_root(path: str, root: str) -> bool needs { std.sys.Fs } {
+    if !under_root(path,root) || path == root { return false }
+    let parent = std.path.parent_in(std.path.host_flavor(),path) catch { std.NotFound { .. } => return false }
+    while under_root(parent,root) {
+        let st = std.sys.Fs.lstat(parent) catch { std.sys.IoError { .. } => return false }
+        if st.kind != .Dir { return false }
+        if parent == root { return true }
+        let next = std.path.parent_in(std.path.host_flavor(),parent) catch { std.NotFound { .. } => return false }
+        if next == parent { return false }
+        parent = move next
+    }
+    false
+}
+
+pub fn peek_watch_work(state: WatchPending, settings: Settings, i: u64) -> Option<WatchWork> needs { std.sys.Fs } {
+    if settings.paused || i >= state.roots.len() { return .None }
+    let root = state.roots[i]
+    if !root.available || !watch_root_enabled(settings,root.path) { return .None }
+    if root.full {
+        let report = scan(root.path)
+        return .Some(WatchWork { root: root.path.clone(), revision: root.revision, full: true, paths: report.files.clone(), complete: !report.truncated && report.skipped_dirs == 0 })
+    }
+    if root.paths.is_empty() { return .None }
+    let paths = Vec.new<str>()
+    let complete = true
+    for path in root.paths {
+        if !parents_in_root(path,root.path) { complete = false; continue }
+        let entry = std.sys.Fs.lstat(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            std.sys.IoError { .. } => { complete = false; continue }
+        }
+        if entry.kind == .File && supported_photo(path) { paths.push(path.clone()) }
+        else if entry.kind == .Dir { complete = false }
+    }
+    .Some(WatchWork { root: root.path.clone(), revision: root.revision, full: false, paths: move paths, complete })
+}
+
+// Only acknowledge after caller has durably queued/recognized every path.
+// A partial/bad scan or new event can never clear pending work. A precise path
+// becoming a directory/missing parent requires a full rescan on next attempt.
+pub fn acknowledge_watch(mut state: WatchPending, work: WatchWork, all_accepted: bool) -> bool {
+    for i in 0..state.roots.len() {
+        if state.roots[i].path != work.root || state.roots[i].revision != work.revision { continue }
+        if !work.complete { mark_full(mut state.roots[i]); return false }
+        if !all_accepted { return false }
+        state.roots[i].full = false
+        state.roots[i].paths.clear()
+        return true
+    }
+    false
+}

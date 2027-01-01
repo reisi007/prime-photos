@@ -1,0 +1,110 @@
+namespace prime_scan
+
+test "configured watch parks events during pause and only acknowledges accepted generation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/approved")?
+        std.sys.Fs.make_dir_all("/unapproved")?
+        let settings = Settings {}
+        assert add_target(mut settings,"/approved")
+        assert add_target(mut settings,"/unapproved")
+        assert toggle_target(mut settings,1)
+        let state = configured_watch(settings)
+        assert state.roots.len() == 1
+        bind_watch(mut state,0,.Some(7),true)
+        let .Some(initial) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert initial.full && initial.complete && initial.paths.is_empty()
+        assert acknowledge_watch(mut state,initial,true)
+        std.sys.Fs.write("/approved/one.jpg",b"one")?
+        std.sys.Fs.write("/unapproved/not-queued.jpg",b"outside")?
+        settings.paused = true
+        assert note_watch_event(mut state,"/approved/one.jpg",.Create)
+        assert !note_watch_event(mut state,"/unapproved/not-queued.jpg",.Create)
+        assert state.roots[0].paths == ["/approved/one.jpg"]
+        assert peek_watch_work(state,settings,0).is_none()
+        settings.paused = false
+        let .Some(work) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert !work.full && work.complete && work.paths == ["/approved/one.jpg"]
+        assert !acknowledge_watch(mut state,work,false)
+        std.sys.Fs.write("/approved/two.png",b"two")?
+        assert note_watch_event(mut state,"/approved/two.png",.Create)
+        assert !acknowledge_watch(mut state,work,true)
+        let .Some(next) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert next.paths == ["/approved/one.jpg","/approved/two.png"]
+        assert acknowledge_watch(mut state,next,true)
+        assert peek_watch_work(state,settings,0).is_none()
+        assert std.sys.Fs.read_text("/approved/one.jpg")? == "one"
+    }
+}
+
+test "overflow missing root return and config removal retain only authorized work" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/approved/nested")?
+        std.sys.Fs.write("/approved/nested/photo.PNG",b"fixture")?
+        let settings = Settings {}
+        assert add_target(mut settings,"/approved")
+        let state = configured_watch(settings)
+        bind_watch(mut state,0,.Some(7),true)
+        let .Some(initial) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert acknowledge_watch(mut state,initial,true)
+        assert note_watch_overflow(mut state,7)
+        assert state.roots[0].full
+        assert !note_watch_overflow(mut state,99)
+        bind_watch(mut state,0,.None,false)
+        assert peek_watch_work(state,settings,0).is_none()
+        bind_watch(mut state,0,.Some(8),true)
+        let .Some(restored) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert restored.full && restored.complete
+        assert restored.paths == ["/approved/nested/photo.PNG"]
+        assert acknowledge_watch(mut state,restored,true)
+        assert remove_target(mut settings,0)
+        reconcile_config(mut state,settings)
+        assert state.roots.is_empty()
+        assert !note_watch_event(mut state,"/approved/nested/photo.PNG",.Update)
+    }
+}
+
+test "sidecar event is ignored while a newly created directory requests rescan" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/approved")?
+        let settings = Settings {}
+        assert add_target(mut settings,"/approved")
+        let state = configured_watch(settings)
+        bind_watch(mut state,0,.Some(7),true)
+        let .Some(initial) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert acknowledge_watch(mut state,initial,true)
+        std.sys.Fs.write("/approved/photo.xmp",b"fixture")?
+        assert note_watch_event(mut state,"/approved/photo.xmp",.Create)
+        let .Some(sidecar) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert !sidecar.full && sidecar.complete && sidecar.paths.is_empty()
+        assert acknowledge_watch(mut state,sidecar,true)
+        std.sys.Fs.make_dir_all("/approved/new")?
+        std.sys.Fs.write("/approved/new/photo.png",b"fixture")?
+        assert note_watch_event(mut state,"/approved/new",.Create)
+        let .Some(directory) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert !directory.complete
+        assert !acknowledge_watch(mut state,directory,true)
+        let .Some(rescan) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert rescan.full && rescan.complete && rescan.paths == ["/approved/new/photo.png"]
+    }
+}
+
+test "root deletion invalidates the native binding until reattachment" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/approved")?
+        let settings = Settings {}
+        assert add_target(mut settings,"/approved")
+        let state = configured_watch(settings)
+        bind_watch(mut state,0,.Some(7),true)
+        let .Some(initial) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert acknowledge_watch(mut state,initial,true)
+        // Ordinary root-removal observation from the native watcher.
+        assert note_watch_event(mut state,"/approved",.Delete)
+        assert !state.roots[0].available && state.roots[0].native_id.is_none()
+        assert state.roots[0].full && peek_watch_work(state,settings,0).is_none()
+        assert !note_watch_overflow(mut state,7)
+        bind_watch(mut state,0,.Some(8),true)
+        let .Some(restored) = peek_watch_work(state,settings,0) else { assert false; return }
+        assert restored.full && restored.complete
+        assert acknowledge_watch(mut state,restored,true)
+    }
+}

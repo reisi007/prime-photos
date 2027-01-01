@@ -1,0 +1,10 @@
+Package {
+    name: "prime_watch_adapter"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "prime_scan", source: .Path { path: "../core" }, caps: [.Fs] }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+    ]
+}

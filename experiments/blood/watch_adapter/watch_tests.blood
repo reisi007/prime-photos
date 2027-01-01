@@ -1,0 +1,57 @@
+namespace prime_watch_adapter
+
+test "native configured watcher observes a real temporary photo and parks it during pause" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.with_prefix("prime_native_watch")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("approved")?
+        let outside = temp.join("outside")?
+        let photo = temp.join("approved/ordinary.png")?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all(outside)?
+        let settings = prime_scan.Settings {}
+        assert prime_scan.add_target(mut settings,root)
+        let state = prime_scan.configured_watch(settings)
+        let cfg = watch.Config.new()
+        cfg.coalesce_ms = 0
+        let w = watch.Watch.open(move cfg)?
+        defer watch.Watch.close(move w)
+        attach_enabled(mut w,mut state,settings)
+        assert state.roots.len() == 1 && state.roots[0].available
+        let .Some(initial) = prime_scan.peek_watch_work(state,settings,0) else { assert false; return }
+        assert initial.paths.is_empty() && initial.complete
+        assert prime_scan.acknowledge_watch(mut state,initial,true)
+        settings.paused = true
+        std.sys.Fs.write(photo,b"fixture photo")?
+        let observed = false
+        for _ in 0..3u64 {
+            let report = collect(mut w,mut state,1000)?
+            if report.events > 0 || report.overflows > 0 { observed = true; break }
+        }
+        assert observed
+        assert prime_scan.peek_watch_work(state,settings,0).is_none()
+        settings.paused = false
+        let .Some(work) = prime_scan.peek_watch_work(state,settings,0) else { assert false; return }
+        assert work.complete && work.paths == [photo.clone()]
+        assert prime_scan.acknowledge_watch(mut state,work,true)
+        assert std.sys.Fs.read_text(photo)? == "fixture photo"
+        assert state.roots.len() == 1
+    }
+}
+
+test "missing configured target restoration is noticed without watching outside target" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.with_prefix("prime_missing_watch")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("missing")?
+        let settings = prime_scan.Settings {}
+        assert prime_scan.add_target(mut settings,root)
+        let state = prime_scan.configured_watch(settings)
+        assert !missing_root_returned(state,settings)
+        std.sys.Fs.make_dir_all(root)?
+        settings.paused = true
+        assert !missing_root_returned(state,settings)
+        settings.paused = false
+        assert missing_root_returned(state,settings)
+    }
+}
