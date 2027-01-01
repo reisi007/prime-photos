@@ -71,26 +71,27 @@ is verified here.
 | Amazon sign-in, actual upload, remote account sync | Not implemented |
 | Credential/keychain and authenticated transport | Not implemented; Blood is pre-alpha, crypto/TLS unaudited |
 | File watcher and local background preparation | Explicit opt-in local watcher, durable journal; no remote transport |
-| Background upload, tray, notifications, start at login | Not implemented |
+| Background upload, tray, start at login | Not implemented; opt-in **local preparation** notifications only |
 | Single instance | Isolated native process lock; second instance exits (no focus IPC) |
-| Theme/assets, native packaging/signing | Not implemented |
+| Theme/assets, native packaging/signing | Light/dark and preserved System fallback; isolated macOS bundle script, real platform build/signing unverified |
 | Real platform window/picker/rendering | Not verified; Linux picker is unsupported upstream; headless tests only |
 
 The synchronous scans and optimistic state-change detection are not a
-production background scheduler or a multi-instance lock. Scope is limited to
+production background upload scheduler. The experiment has its own single-instance lock. Scope is limited to
 local planning; no real photo or account data is required for verification.
+See [the current feature parity and documented limits](PARITY.md) for the concrete replacement gate.
 The original Rust application and release pipeline remain the supported path.
 This branch must not replace the production backup app until transport,
 credentials, queue processing, background operation and platform tests exist.
 
 ## Verified on Linux x86_64
 
-- Blood 0.0.30 release archive checksum matched; 12 locked dependencies verified.
+- Blood 0.0.30 release archive checksum matched; 23 locked dependencies verified.
 - Frozen compiler check and lint (0 findings) passed.
-- 15/15 native tests passed, including filesystem state persistence, queue,
+- 61/61 native tests passed, including filesystem state persistence, queue,
   file-picker memory fixture and headless native layout.
 - Native CLI smoke passed on synthetic PNGs (originals unchanged).
-- Native CLI ELF: 176,160 bytes; native desktop ELF: 1,453,568 bytes.
+- Native CLI ELF: 215,448 bytes; current native desktop ELF: 7,768,504 bytes.
 - Desktop window, actual display backend, macOS and Windows not verified.
 
 ## Next backup slice: provider separation and TLS composition
