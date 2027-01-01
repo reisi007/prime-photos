@@ -1,15 +1,16 @@
-# Prime Photos — experimental Blood native desktop spike
+# Prime Photos — experimental native Blood desktop port
 
-Isolated feasibility experiment, not a replacement for the Rust/Rune app. It
-does not use Amazon Photos, credentials, the current Prime Photos configuration,
-the original photo contents or network transport.
+Isolated native desktop port of the local planning and settings workflow, not
+yet a replacement for the Rust/Rune backup app. It does not access Amazon
+Photos, credentials, the existing Prime Photos configuration, photo contents,
+or network transport.
 
 ## Toolchain
 
 Pin: Blood 0.0.30, official release
 https://github.com/anomalyco/blood/releases/tag/v0.0.30, commit
 `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309`. The workspace pins the compiler and
-the dependency lock pins the 11 official UI packages at this exact commit with
+the dependency lock pins the 12 official UI packages at this exact commit with
 content hashes. This is the actual GPU-native `pkg/ui` and `ui.app` toolkit,
 not blood-web or a browser wrapper. The Linux x86_64 compiler archive is
 `blood-0.0.30-linux-x86_64.tar.gz`; its official SHA-256, verified before use:
@@ -35,9 +36,12 @@ blood --frozen build prime_desktop.main -o target/prime-desktop
 
 Unix commands are shown; on Windows use a native shell and an `.exe` suffix.
 The CLI reads only the directory listing of its single explicit folder argument.
-The desktop app takes the same argument and displays the folder, photo count,
-unreadable directory count and an expandable list of the first 100 detected
-photos. On macOS, interactive native UI testing must follow the existing repo
+The desktop app accepts an optional folder argument to prefill the path. It
+provides backup-target management, settings, and about pages, an explicit
+manual scan, a persistent one-time selection, and a pause control. Files are
+not uploaded. The state resides in the platform state directory, under
+`prime-photos-blood-experiment/state.json`; existing Rust settings remain
+untouched. The native picker falls back to typed paths when unsupported. On macOS, interactive native UI testing must follow the existing repo
 Tart VM policy (see `docs/dev/VM_TESTING.md` at repo root); the source here
 does not adapt the existing Rust launch harness. Do not start a host window.
 The automated headless layout fixture needs no window or user input.
@@ -52,64 +56,37 @@ those renderer libraries. Windows support is experimental upstream;
 Win32/Direct3D 12/DirectWrite. None of the three platform window/GPU paths
 is verified here.
 
-## Implemented and tested
+## Feature parity checklist
 
-- The 28-element case-insensitive extension policy in `src/folders.rs`
-  (standard + RAW, no XMP or videos). As in Rust, the scanner classifies by
-  extension, not by inspecting the image contents.
-- Recursive, read-only collection of regular image paths; skips symbolic links
-  and non-files, reports unavailable directories. Unlike the Rust traversal
-  order, this spike sorts the results to make the preview deterministic.
-- An actual `ui.app.run` entrypoint and a headless native layout test that
-  checks the summary and toggles the file list.
-- A CLI smoke creates two valid 1x1 PNGs, a sidecar, a directory with a photo
-  extension and a symlink (where supported); it runs the native scanner,
-  asserts both image paths, and checks all original fixture hashes are
-  unchanged.
-
-## Measurements and verification (Linux x86_64 cloud)
-
-Blood 0.0.30, authenticated Debian Clang 19.1.7/lld extracted into temporary
-directories. No system toolchain installation or repository CI change.
-
-| Item | Result |
+| Original workflow | Native Blood experiment |
 | --- | --- |
-| Compiler type/ownership check | passed |
-| Lint | 0 findings |
-| Native tests (including headless UI scene) | 4/4 passed |
-| Native CLI actual PNG smoke | passed |
-| Native CLI binary | 174,232 bytes |
-| Native desktop binary (no GPU renderer) | 1,258,048 bytes |
-| CLI build | 4.2 s, warmed compiler store |
-| Desktop initial build of same UI | 40.3 s (first native backend compilation) |
-| Desktop rebuild after workspace entrypoint refactor | 6.4 s, warmed compiler store |
-| Final native test suite | 5.4 s, warmed compiler store |
+| Multiple backup targets | Add/remove/enable, persistent local settings |
+| Folder selection | Native file-picker abstraction; manual path fallback |
+| Recursive scan | Read-only extension policy, sorted results, bounded retained paths, explicit incomplete scan |
+| Manual/all-target scan and pause | Implemented; enabled targets respected, overlapping paths listed once |
+| One-time selection | Durable local plan; append distinct paths, explicit clear, never claims an upload |
+| Dedup and conflict policy | Settings saved; no remote dedup or conflict processing |
+| Language and local navigation | DE/EN, Backups, Settings, About |
+| State safety | Private isolated atomic replacement; invalid/externally changed state rejects edits |
+| Amazon sign-in, actual upload, remote account sync | Not implemented |
+| Credential/keychain and authenticated transport | Not implemented; Blood is pre-alpha, crypto/TLS unaudited |
+| File watcher, background upload, tray, notifications, start at login | Not implemented |
+| Single instance, theme/assets, native packaging/signing | Not implemented |
+| Real platform window/picker/rendering | Not verified; Linux picker is unsupported upstream; headless tests only |
 
-The desktop binary is a genuine linked native Linux ELF, not a WebView. The
-headless scene fixture uses the toolkit's `Window.headless` and `OutlineText`
-and verifies layout/state only, not raster output or a functioning display
-backend. We did **not** open a visible native window or claim screenshot,
-GPU, macOS, or Windows verification.
+The synchronous scans and optimistic state-change detection are not a
+production background scheduler or a multi-instance lock. Scope is limited to
+local planning; no real photo or account data is required for verification.
+The original Rust application and release pipeline remain the supported path.
+This branch must not replace the production backup app until transport,
+credentials, queue processing, background operation and platform tests exist.
 
-The original Rust source is unchanged (31,339 lines across `src/` at
-`bdd3cc0`, including inline tests). The experimental implementation is
-160 Blood lines including its native tests (plus manifests, lock and a short
-Python smoke). This is **not** a like-for-like size or compile-time comparison;
-the original Rust build was not timed.
+## Verified on Linux x86_64
 
-## What remains before a genuine port
-
-The only covered production behavior is the local scan/filter slice. The
-preview is not a production backup utility. The CLI has a line-based output
-format and the scan retains a complete path list in memory; robust arbitrary
-OS filenames, bounded streaming, file-dialog interaction, watcher/watermark
-parity and performance need separate work. There is intentionally no upload,
-sign-in/webview, credential storage, content hashing/dedup/SQLite persistence,
-durable queue, conflict handling, account sync, tray/notifications,
-start-at-login/single-instance handling, translations/theme integration,
-production app assets, packaging, signing, or real account/network tests.
-
-A full port should be considered only after verifying these gaps, the upstream
-native desktop stack on the three product platforms (especially Apple Silicon),
-and stable, audited transport/credential primitives. Keep the existing app and
-release pipeline in place regardless of this experiment.
+- Blood 0.0.30 release archive checksum matched; 12 locked dependencies verified.
+- Frozen compiler check and lint (0 findings) passed.
+- 15/15 native tests passed, including filesystem state persistence, queue,
+  file-picker memory fixture and headless native layout.
+- Native CLI smoke passed on synthetic PNGs (originals unchanged).
+- Native CLI ELF: 176,160 bytes; native desktop ELF: 1,453,568 bytes.
+- Desktop window, actual display backend, macOS and Windows not verified.

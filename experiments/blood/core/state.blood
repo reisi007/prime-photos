@@ -1,0 +1,258 @@
+namespace prime_scan
+
+const MAX_STATE_BYTES: u64 = 1048576
+pub const MAX_TARGETS: u64 = 64
+pub const MAX_QUEUE: u64 = 10000
+
+@derive(std.Json, Copy, Eq)
+pub enum ConflictPolicy { Ask, Ignore, SaveAsNew, Replace }
+
+@derive(std.Json, Eq)
+pub struct Target {
+    path: str
+    enabled: bool = true
+    dedup: bool = true
+    conflict: ConflictPolicy = .Replace
+}
+
+@derive(std.Json, Eq)
+pub struct Settings {
+    schema: u64 = 1
+    german: bool = true
+    paused: bool = false
+    targets: Vec<Target> = []
+    one_time: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum StateError { Unreadable, Invalid, TooLarge, WriteFailed }
+
+pub fn valid_source(path: str) -> bool {
+    path.len() > 0 && path.len() <= 4096 && std.path.is_abs_in(std.path.host_flavor(), path)
+}
+
+pub fn valid_state(s: Settings) -> bool {
+    if s.schema != 1 || s.targets.len() > MAX_TARGETS || s.one_time.len() > MAX_QUEUE { return false }
+    let seen = Set.new<str>()
+    for target in s.targets {
+        if !valid_source(target.path) || !seen.insert(target.path.clone()) { return false }
+    }
+    seen.clear()
+    for path in s.one_time {
+        if !valid_source(path) || !supported_photo(path) || !seen.insert(path.clone()) { return false }
+    }
+    true
+}
+
+pub fn add_target(mut s: Settings, source: str) -> bool {
+    if s.targets.len() >= MAX_TARGETS || !valid_source(source) { return false }
+    let path = std.path.normalize_in(std.path.host_flavor(), source)
+    for target in s.targets { if target.path == path { return false } }
+    s.targets.push(Target { path: move path })
+    true
+}
+
+pub fn remove_target(mut s: Settings, i: u64) -> bool {
+    if i >= s.targets.len() { return false }
+    let _ = s.targets.remove(i) catch { std.NotFound { .. } => return false }
+    true
+}
+
+pub fn toggle_target(mut s: Settings, i: u64) -> bool {
+    if i >= s.targets.len() { return false }
+    s.targets[i].enabled = !s.targets[i].enabled
+    true
+}
+
+pub fn toggle_dedup(mut s: Settings, i: u64) -> bool {
+    if i >= s.targets.len() { return false }
+    s.targets[i].dedup = !s.targets[i].dedup
+    true
+}
+
+pub fn cycle_conflict(mut s: Settings, i: u64) -> bool {
+    if i >= s.targets.len() { return false }
+    s.targets[i].conflict = match s.targets[i].conflict {
+        .Ask => .Ignore
+        .Ignore => .SaveAsNew
+        .SaveAsNew => .Replace
+        .Replace => .Ask
+    }
+    true
+}
+
+// Read-only metadata inspection. An explicit one-time selection can contain
+// regular files or directories; never follow a selected or nested symlink.
+pub fn plan_one_time(paths: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let output = Vec.new<str>()
+    let seen = Set.new<str>()
+    for source in paths {
+        if !valid_source(source) { return .None }
+        let path = std.path.normalize_in(std.path.host_flavor(), source)
+        let entry = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+        let candidates: Vec<str> = match entry.kind {
+            .Dir => {
+                let report = scan_limited(path, MAX_QUEUE, MAX_SCAN_DIRS)
+                if report.skipped_dirs > 0 || report.truncated { return .None }
+                report.files.clone()
+            }
+            .File => if supported_photo(path) { let a: Vec<str> = [path.clone()]; move a } else { Vec.new<str>() }
+            .Symlink | .Other => []
+        }
+        for item in candidates {
+            if seen.insert(item.clone()) {
+                if output.len() >= MAX_QUEUE { return .None }
+                output.push(item.clone())
+            }
+        }
+    }
+    .Some(output)
+}
+
+pub fn load_state(path: str) -> Result<Settings, StateError> needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Ok(Settings {})
+        std.sys.IoError { .. } => return .Err(.Unreadable)
+    }
+    if st.kind != .File { return .Err(.Invalid) }
+    if st.len > MAX_STATE_BYTES { return .Err(.TooLarge) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_STATE_BYTES) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .Err(.Invalid) }
+    let data = std.json.decode<Settings>(text) catch { std.json.Bad { .. } => return .Err(.Invalid) }
+    if !valid_state(data) { return .Err(.Invalid) }
+    .Ok(data)
+}
+
+pub fn save_state(path: str, data: Settings) -> Result<(), StateError> needs { std.sys.Fs } {
+    if !valid_state(data) { return .Err(.Invalid) }
+    let text = std.json.encode(data)
+    if text.len() > MAX_STATE_BYTES { return .Err(.TooLarge) }
+    // A state file is private, not a backup or an existing Prime Photos config.
+    // AtomicFile's exclusive staging and rename never write through a symlink.
+    let staged = std.sys.AtomicFile.create(path, 384u32) catch { std.sys.IoError { .. } => return .Err(.WriteFailed) }
+    let err: Option<std.sys.IoError> = try {
+        std.sys.AtomicFile.write_all(staged, text)?
+        .None
+    } catch { e => .Some(e) }
+    if err is .Some(_) {
+        std.sys.AtomicFile.abort(move staged)
+        return .Err(.WriteFailed)
+    }
+    std.sys.AtomicFile.commit(move staged) catch { std.sys.IoError { .. } => return .Err(.WriteFailed) }
+    .Ok(())
+}
+
+// Construct a local snapshot of the enabled target plan. This is intentionally
+// not an upload acknowledgement or a content-dedup result.
+pub fn scan_targets(s: Settings) -> Scan needs { std.sys.Fs } {
+    let report = Scan {}
+    if s.paused { return report }
+    let seen = Set.new<str>()
+    for target in s.targets {
+        if !target.enabled { continue }
+        let one = scan_limited(target.path, MAX_SCAN_FILES, MAX_SCAN_DIRS)
+        report.skipped_dirs += one.skipped_dirs
+        report.truncated = report.truncated || one.truncated
+        for path in one.files {
+            if seen.insert(path.clone()) {
+                if report.files.len() >= MAX_SCAN_FILES { report.truncated = true; break }
+                report.files.push(path.clone())
+            }
+        }
+        if report.files.len() >= MAX_SCAN_FILES { report.truncated = true; break }
+    }
+    report.files.sort()
+    report
+}
+
+test "target lifecycle and exact settings restart" {
+    provide { std.sys.MemFs } {
+        let s = Settings {}
+        assert add_target(mut s, "/synthetic/a")
+        assert !add_target(mut s, "/synthetic/a/.")
+        assert !add_target(mut s, "relative")
+        assert toggle_target(mut s, 0)
+        assert !s.targets[0].enabled
+        assert toggle_dedup(mut s, 0)
+        assert !s.targets[0].dedup
+        assert cycle_conflict(mut s, 0)
+        assert s.targets[0].conflict == .Ask
+        s.paused = true
+        s.german = false
+        assert save_state("/state.json", s).is_ok()
+        let .Ok(restored) = load_state("/state.json") else { assert false; return }
+        assert restored == s
+        assert remove_target(mut restored, 0)
+        assert !remove_target(mut restored, 0)
+        assert restored.targets.is_empty()
+    }
+}
+
+test "invalid state remains untouched" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/state.json", b"broken json")?
+        assert load_state("/state.json") is .Err(.Invalid)
+        assert std.sys.Fs.read_text("/state.json")? == "broken json"
+        let .Ok(fresh) = load_state("/missing.json") else { assert false; return }
+        assert fresh == Settings {}
+    }
+}
+
+test "one-time plan persists actual selected photos once without changing source" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/photos")?
+        std.sys.Fs.write("/photos/a.PNG", b"ordinary image fixture")?
+        std.sys.Fs.write("/photos/a.xmp", b"sidecar")?
+        let .Some(paths) = plan_one_time(["/photos", "/photos/a.PNG"]) else { assert false; return }
+        assert paths == ["/photos/a.PNG"]
+        let s = Settings { one_time: move paths }
+        assert save_state("/state.json", s).is_ok()
+        let .Ok(restored) = load_state("/state.json") else { assert false; return }
+        assert restored == s
+        assert std.sys.Fs.read_text("/photos/a.PNG")? == "ordinary image fixture"
+        assert std.sys.Fs.read_text("/photos/a.xmp")? == "sidecar"
+        assert plan_one_time(["/missing"]).is_none()
+    }
+}
+
+test "real filesystem roundtrip creates only private state and keeps photos intact" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.with_prefix("prime_blood_state")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("photos")?
+        let photo = temp.join("photos/ordinary.PNG")?
+        let state_path = temp.join("state.json")?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.write(photo, b"synthetic-photo")?
+        let s = Settings {}
+        assert add_target(mut s, root)
+        let .Some(paths) = plan_one_time([root.clone()]) else { assert false; return }
+        s.one_time = move paths
+        assert save_state(state_path, s).is_ok()
+        let .Ok(reopened) = load_state(state_path) else { assert false; return }
+        assert reopened == s
+        assert std.sys.Fs.read_text(photo)? == "synthetic-photo"
+        let stat = std.sys.Fs.lstat(state_path)?
+        if stat.mode != 0 && std.os.target() != .Windows {
+            assert (stat.mode & 511u16) == 384u16
+        }
+    }
+}
+
+test "all-target plan honors pause and enabled settings and overlaps only once" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/photos/lower")?
+        std.sys.Fs.make_dir_all("/disabled")?
+        std.sys.Fs.write("/photos/a.png", b"a")?
+        std.sys.Fs.write("/photos/lower/b.png", b"b")?
+        std.sys.Fs.write("/disabled/c.png", b"c")?
+        let s = Settings {}
+        assert add_target(mut s, "/photos")
+        assert add_target(mut s, "/photos/lower")
+        assert add_target(mut s, "/disabled")
+        assert toggle_target(mut s, 2)
+        assert scan_targets(s).files == ["/photos/a.png", "/photos/lower/b.png"]
+        s.paused = true
+        assert scan_targets(s).files.is_empty()
+    }
+}

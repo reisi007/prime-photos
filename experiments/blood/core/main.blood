@@ -11,18 +11,30 @@ pub fn supported_photo(path: str) -> bool {
     }
 }
 
+pub const MAX_SCAN_FILES: u64 = 100000
+pub const MAX_SCAN_DIRS: u64 = 100000
+
 pub struct Scan {
     files: Vec<str> = []
     skipped_dirs: u64 = 0
+    truncated: bool = false
 }
 
 // Local, read-only scan; no symlink traversal, no content modification.
-pub fn scan(root: str) -> Scan needs { std.sys.Fs } {
+// Limit retained paths and visits; incomplete results are reported explicitly.
+pub fn scan_limited(root: str, max_files: u64, max_dirs: u64) -> Scan needs { std.sys.Fs } {
     let result = Scan {}
     let dirs = Vec.new<str>()
+    let visits: u64 = 0
     dirs.push(root.clone())
     while !dirs.is_empty() {
+        if visits >= max_dirs { result.truncated = true; break }
+        visits += 1
         let dir = dirs.pop() ?? ""
+        let stat = std.sys.Fs.lstat(dir) catch {
+            std.sys.IoError { .. } => { result.skipped_dirs += 1; continue }
+        }
+        if stat.kind != .Dir { result.skipped_dirs += 1; continue }
         let listing = std.sys.Fs.list(dir) catch {
             std.sys.IoError { .. } => {
                 result.skipped_dirs += 1
@@ -32,8 +44,16 @@ pub fn scan(root: str) -> Scan needs { std.sys.Fs } {
         for item in listing {
             let path = std.path.join_in(std.path.host_flavor(), dir, item.name)
             match item.kind {
-                .Dir => dirs.push(move path)
-                .File => { if supported_photo(path) { result.files.push(move path) } }
+                .Dir => {
+                    if visits + dirs.len() >= max_dirs { result.truncated = true }
+                    else { dirs.push(move path) }
+                }
+                .File => {
+                    if supported_photo(path) {
+                        if result.files.len() >= max_files { result.truncated = true }
+                        else { result.files.push(move path) }
+                    }
+                }
                 .Symlink | .Other => {}
             }
         }
@@ -42,6 +62,9 @@ pub fn scan(root: str) -> Scan needs { std.sys.Fs } {
     result
 }
 
+pub fn scan(root: str) -> Scan needs { std.sys.Fs } {
+    scan_limited(root, MAX_SCAN_FILES, MAX_SCAN_DIRS)
+}
 
 test "all supported extensions and common exclusions" {
     let extensions: Vec<str> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "gif", "webp", "bmp", "cr2", "cr3", "arw", "nef", "dng", "raf", "rw2", "orf", "srw", "pef", "3fr", "iiq", "erf", "mos", "kdc", "dcr", "mrw", "raw"]
@@ -76,5 +99,17 @@ test "missing folder is reported without modifying state" {
         let report = scan("/missing")
         assert report.files.is_empty()
         assert report.skipped_dirs == 1
+    }
+}
+
+test "small scan limit reports incomplete results instead of success" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/photos/lower")?
+        std.sys.Fs.write("/photos/a.png", b"a")?
+        std.sys.Fs.write("/photos/b.png", b"b")?
+        assert scan_limited("/photos", 1, 10).truncated
+        assert scan_limited("/photos", 10, 1).truncated
+        let complete = scan_limited("/photos", 2, 2)
+        assert !complete.truncated && complete.files.len() == 2
     }
 }

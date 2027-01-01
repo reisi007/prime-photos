@@ -1,67 +1,270 @@
 namespace prime_desktop
 
 @derive(Copy, Eq)
-enum Msg { ToggleDetails }
+enum Page { Backups, Settings, About }
 
-struct State {
-    root: str
-    report: prime_scan.Scan
-    details: bool = true
+@derive(Eq)
+enum Msg {
+    Navigate(Page)
+    Draft(str)
+    ChooseFolder
+    AddFolder
+    Remove(u64)
+    ToggleEnabled(u64)
+    ToggleDedup(u64)
+    CycleConflict(u64)
+    Scan(u64)
+    ScanAll
+    TogglePause
+    ToggleLanguage
+    ChooseOneTime
+    PlanDraft
+    ClearQueue
+    ToggleDetails
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
-    let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
-    let muted = v.style(ui.Style { color: .Some(t.muted) })
-    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
-        v.text("title", "Prime Photos — Blood-Experiment", title)
-        v.text("notice", "Nur lokale Vorschau · kein Upload · keine Anmeldung", muted)
-        v.text("folder", s.root, ui.StyleId.none())
-        v.text("summary", "${s.report.files.len()} Fotos · ${s.report.skipped_dirs} nicht lesbare Ordner", ui.StyleId.none())
-        v.button("details", if s.details { "Dateiliste ausblenden" } else { "Dateiliste anzeigen" }, .ToggleDetails)
-        if s.details {
-            v.scroll("files", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
-                let limit = std.num.min(s.report.files.len(), 100u64)
-                for i in 0..limit {
-                    v.text("file${i}", s.report.files[i], ui.StyleId.none())
-                }
-                if limit < s.report.files.len() {
-                    v.text("truncated", "Weitere Dateien nicht angezeigt", muted)
+struct State {
+    state_path: str
+    settings: prime_scan.Settings
+    writable: bool = true
+    page: Page = .Backups
+    draft: str = ""
+    report: prime_scan.Scan = prime_scan.Scan {}
+    scanned_root: str = ""
+    details: bool = true
+    status: str = ""
+}
+
+fn tr(s: State, de: str, en: str) -> str {
+    if s.settings.german { de.clone() } else { en.clone() }
+}
+
+fn conflict_label(s: State, p: prime_scan.ConflictPolicy) -> str {
+    match p {
+        .Ask => tr(s, "Nachfragen", "Ask")
+        .Ignore => tr(s, "Ignorieren", "Ignore")
+        .SaveAsNew => tr(s, "Als neue Datei", "Save as new")
+        .Replace => tr(s, "Ersetzen", "Replace")
+    }
+}
+
+fn draw_backups(s: State, mut v: ui.View<Msg>) {
+    let muted = v.style(ui.Style { color: .Some(ui.Theme.dark().muted) })
+    v.text("notice", tr(s, "Lokale Planung · keine Amazon-Anmeldung · es wird nichts hochgeladen", "Local planning · no Amazon sign-in · nothing is uploaded"), muted)
+    v.row("source", ui.Box { gap: 6.0 }) { mut v =>
+        v.field("path", tr(s, "Ordnerpfad", "Folder path"), s.draft, ui.FieldSpec {}, |move text| .Draft(move text))
+        v.button("browse", tr(s, "Ordner wählen", "Choose folder"), .ChooseFolder)
+        if s.writable { v.button("add", tr(s, "Hinzufügen", "Add"), .AddFolder) }
+    }
+    v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
+        if s.writable {
+            if !s.settings.paused { v.button("scan-all", tr(s, "Alle Ziele scannen", "Scan all targets"), .ScanAll) }
+            v.button("pause", if s.settings.paused { tr(s, "Planung fortsetzen", "Resume planning") } else { tr(s, "Planung anhalten", "Pause planning") }, .TogglePause)
+            if !s.settings.paused {
+                v.button("one-time", tr(s, "Einmalige Auswahl", "One-time selection"), .ChooseOneTime)
+                v.button("plan", tr(s, "Pfad einreihen", "Queue path"), .PlanDraft)
+            }
+        }
+    }
+    v.text("targets-label", tr(s, "Sicherungsziele", "Backup targets"), ui.StyleId.none())
+    v.scroll("targets", ui.Box { h: .Fixed(160.0), gap: 5.0 }) { mut v =>
+        for i in 0..s.settings.targets.len() {
+            let target = s.settings.targets[i]
+            v.col("target${i}", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("path", target.path, ui.StyleId.none())
+                v.row("row", ui.Box { gap: 6.0 }) { mut v =>
+                    if s.writable {
+                        v.button("enabled", if target.enabled { tr(s, "Aktiviert", "Enabled") } else { tr(s, "Deaktiviert", "Disabled") }, .ToggleEnabled(i))
+                        v.button("dedup", if target.dedup { "Dedup: on" } else { "Dedup: off" }, .ToggleDedup(i))
+                        v.button("conflict", conflict_label(s, target.conflict), .CycleConflict(i))
+                        v.button("remove", tr(s, "Entfernen", "Remove"), .Remove(i))
+                    }
+                    if target.enabled && !s.settings.paused { v.button("scan", tr(s, "Jetzt scannen", "Scan now"), .Scan(i)) }
                 }
             }
+        }
+        if s.settings.targets.is_empty() { v.text("empty", tr(s, "Keine Sicherungsziele", "No backup targets"), muted) }
+    }
+    v.row("queue-header", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("count", "${tr(s, "Einmalig vorgemerkt", "One-time pending")}: ${s.settings.one_time.len()}", ui.StyleId.none())
+        if s.writable && !s.settings.one_time.is_empty() { v.button("clear", tr(s, "Auswahl leeren", "Clear selection"), .ClearQueue) }
+    }
+    v.scroll("queue", ui.Box { h: .Fixed(84.0), gap: 4.0 }) { mut v =>
+        let limit = std.num.min(s.settings.one_time.len(), 100u64)
+        for i in 0..limit { v.text("q${i}", s.settings.one_time[i], ui.StyleId.none()) }
+        if limit < s.settings.one_time.len() { v.text("more", tr(s, "Weitere Dateien nicht angezeigt", "More files not shown"), muted) }
+    }
+    v.text("summary", "${tr(s, "Fotos zuletzt gefunden", "Photos last found")}: ${s.report.files.len()} · ${tr(s, "Nicht lesbare Ordner", "Unreadable folders")}: ${s.report.skipped_dirs}", ui.StyleId.none())
+    if s.report.truncated { v.text("limit", tr(s, "Nur Teilmenge: Scan-Limit erreicht", "Partial result: scan limit reached"), muted) }
+    if !s.scanned_root.is_empty() { v.text("scanned", s.scanned_root, muted) }
+    v.button("details", if s.details { tr(s, "Dateiliste ausblenden", "Hide file list") } else { tr(s, "Dateiliste anzeigen", "Show file list") }, .ToggleDetails)
+    if s.details {
+        v.scroll("files", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            let limit = std.num.min(s.report.files.len(), 100u64)
+            for i in 0..limit { v.text("file${i}", s.report.files[i], ui.StyleId.none()) }
+            if limit < s.report.files.len() { v.text("more", tr(s, "Weitere Dateien nicht angezeigt", "More files not shown"), muted) }
         }
     }
 }
 
-fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
-    match msg {
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("title", "Prime Photos — Blood Experimental", title)
+        v.row("nav", ui.Box { gap: 6.0 }) { mut v =>
+            v.button("backups", tr(s, "Sicherungen", "Backups"), .Navigate(.Backups))
+            v.button("settings", tr(s, "Einstellungen", "Settings"), .Navigate(.Settings))
+            v.button("about", tr(s, "Über", "About"), .Navigate(.About))
+        }
+        match s.page {
+            .Backups => draw_backups(s, mut v)
+            .Settings => {
+                v.text("heading", tr(s, "Einstellungen", "Settings"), title)
+                if s.writable { v.button("language", tr(s, "Sprache: Deutsch", "Language: English"), .ToggleLanguage) }
+                v.text("prefs", tr(s, "Lokale Einstellungen werden sofort gespeichert. Dedup und Konfliktoptionen sind nur geplante Vorgaben; der Cloud-Transport fehlt.", "Local settings save immediately. Dedup and conflict options are planning preferences only; cloud transport is unavailable."), ui.StyleId.none())
+            }
+            .About => {
+                v.text("heading", "Prime Photos", title)
+                v.text("about", tr(s, "Unabhängiges Experiment: native Blood-Oberfläche. Nicht mit Amazon verbunden. Keine Online-Funktionen.", "Independent experiment: native Blood desktop UI. Not affiliated with Amazon. No online functionality."), ui.StyleId.none())
+                v.text("toolchain", "Blood 0.0.30 · pkg/ui", ui.StyleId.none())
+            }
+        }
+        v.text("status", s.status, ui.StyleId.none())
+    }
+}
+
+fn commit(mut s: State, updated: prime_scan.Settings) needs { std.sys.Fs } {
+    if !s.writable { return }
+    // An already-visible external change must not be overwritten. This is
+    // an optimistic check, not a substitute for OS single-instance locking.
+    let .Ok(current) = prime_scan.load_state(s.state_path) else {
+        s.writable = false
+        s.status = tr(s, "Zustand nicht mehr lesbar – bitte neu starten", "State no longer readable – restart")
+        return
+    }
+    if current != s.settings {
+        s.writable = false
+        s.status = tr(s, "Zustand wurde extern geändert – bitte neu starten", "State changed externally – restart")
+        return
+    }
+    if prime_scan.save_state(s.state_path, updated).is_ok() {
+        s.settings = updated.clone()
+        s.status = tr(s, "Gespeichert", "Saved")
+    } else {
+        s.status = tr(s, "Speichern fehlgeschlagen; bisheriger Stand bleibt erhalten", "Save failed; previous state retained")
+    }
+}
+
+fn choose(mut s: State, multiple: bool) -> Option<Vec<str>> needs { ui.desktop.Host } {
+    ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some(tr(s, "Ordner oder Fotos wählen", "Choose folders or photos"))
+        can_choose_files: multiple
+        can_choose_directories: true
+        allows_multiple: multiple
+    }) catch { ui.desktop.Error.Unsupported => {
+        s.status = tr(s, "Nativer Dialog auf dieser Plattform nicht verfügbar. Pfad eingeben.", "Native picker unavailable on this platform. Enter a path.")
+        .None
+    }, ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => {
+        s.status = tr(s, "Auswahl fehlgeschlagen", "Selection failed")
+        .None
+    } }
+}
+
+fn queue_paths(mut s: State, paths: Vec<str>) needs { std.sys.Fs } {
+    if !s.writable || s.settings.paused { return }
+    let .Some(plan) = prime_scan.plan_one_time(paths) else {
+        s.status = tr(s, "Auswahl nicht vollständig lesbar oder zu groß", "Selection unreadable or too large")
+        return
+    }
+    if plan.is_empty() { s.status = tr(s, "Keine Fotos in der Auswahl", "No photos selected"); return }
+    let changed = s.settings.clone()
+    let seen = Set.new<str>()
+    for path in changed.one_time { seen.insert(path.clone()) }
+    for path in plan {
+        if seen.insert(path.clone()) {
+            if changed.one_time.len() >= prime_scan.MAX_QUEUE {
+                s.status = tr(s, "Auswahl zu groß; bisherige Auswahl bleibt erhalten", "Selection too large; previous selection retained")
+                return
+            }
+            changed.one_time.push(path.clone())
+        }
+    }
+    commit(mut s, changed)
+}
+
+fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+    match move msg {
+        .Navigate(page) => s.page = page
+        .Draft(path) => s.draft = move path
+        .ChooseFolder => {
+            if choose(mut s, false) is .Some(paths) {
+                if paths.len() > 0 { s.draft = paths[0].clone() }
+            }
+        }
+        .ChooseOneTime => {
+            if choose(mut s, true) is .Some(paths) { queue_paths(mut s, paths) }
+        }
+        .PlanDraft => { let paths: Vec<str> = [s.draft.clone()]; queue_paths(mut s, paths) }
+        .Scan(i) => {
+            if i < s.settings.targets.len() && s.settings.targets[i].enabled && !s.settings.paused {
+                let path = s.settings.targets[i].path.clone()
+                s.report = prime_scan.scan(path)
+                s.scanned_root = move path
+                if s.report.skipped_dirs > 0 { s.status = tr(s, "Ordner nicht vollständig lesbar", "Folder not fully readable") }
+                else if s.report.truncated { s.status = tr(s, "Scan nur teilweise", "Partial scan") }
+                else { s.status = tr(s, "Scan abgeschlossen (lokal)", "Scan finished (local)") }
+            }
+        }
+        .ScanAll => {
+            if !s.settings.paused {
+                s.report = prime_scan.scan_targets(s.settings)
+                s.scanned_root = tr(s, "Alle aktiven Ziele", "All enabled targets")
+                s.status = if s.report.skipped_dirs > 0 || s.report.truncated { tr(s, "Scan nur teilweise", "Partial scan") } else { tr(s, "Scan abgeschlossen (lokal)", "Scan finished (local)") }
+            }
+        }
         .ToggleDetails => s.details = !s.details
+        .AddFolder => {
+            let candidate = s.settings.clone()
+            let path = s.draft.clone()
+            let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => {
+                s.status = tr(s, "Ordner nicht gefunden", "Folder not found")
+                return
+            } }
+            if st.kind == .Dir && prime_scan.add_target(mut candidate, path) { commit(mut s, candidate) }
+            else { s.status = tr(s, "Ungültiger oder bereits vorhandener Ordner", "Invalid or duplicate folder") }
+        }
+        .Remove(i) => { let candidate = s.settings.clone(); if prime_scan.remove_target(mut candidate, i) { commit(mut s, candidate) } }
+        .ToggleEnabled(i) => { let candidate = s.settings.clone(); if prime_scan.toggle_target(mut candidate, i) { commit(mut s, candidate) } }
+        .ToggleDedup(i) => { let candidate = s.settings.clone(); if prime_scan.toggle_dedup(mut candidate, i) { commit(mut s, candidate) } }
+        .CycleConflict(i) => { let candidate = s.settings.clone(); if prime_scan.cycle_conflict(mut candidate, i) { commit(mut s, candidate) } }
+        .TogglePause => { let candidate = s.settings.clone(); candidate.paused = !candidate.paused; commit(mut s, candidate) }
+        .ToggleLanguage => { let candidate = s.settings.clone(); candidate.german = !candidate.german; commit(mut s, candidate) }
+        .ClearQueue => { let candidate = s.settings.clone(); candidate.one_time.clear(); commit(mut s, candidate) }
+    }
+}
+
+fn initial(path: str) -> State needs { std.sys.Fs } {
+    let loaded = prime_scan.load_state(path)
+    match move loaded {
+        .Ok(settings) => State { state_path: path.clone(), settings: move settings }
+        .Err(_) => State { state_path: path.clone(), settings: prime_scan.Settings {}, writable: false,
+            status: "Lokaler Zustand nicht lesbar – keine Änderungen möglich / Cannot read local state – changes disabled" }
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
-    provide { ui.WindowHost } {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let args = std.os.args()
-        if args.len() != 1 { return 1 }
-        let root = args[0].clone()
-        let report = prime_scan.scan(root)
-        ui.app.run("Prime Photos — Blood-Experiment", 800.0, 500.0, State { root: move root, report: move report }, draw, on)
+        if args.len() > 1 { return 1 }
+        let .Some(base) = std.sys.state_dir() else { return 1 }
+        let dir = std.path.join_in(std.path.host_flavor(), base, "prime-photos-blood-experiment")
+        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return 1 }
+        let path = std.path.join_in(std.path.host_flavor(), dir, "state.json")
+        let s = initial(path)
+        if args.len() == 1 { s.draft = args[0].clone() }
+        ui.app.run("Prime Photos — Blood Experimental", 900.0, 760.0, move s, draw,
+            |mut s, move msg, mut cmds| update(mut s, move msg, mut cmds))
     }
-}
-
-test "headless native scene exposes summary and toggles local file list" {
-    let state = State { root: "/synthetic", report: prime_scan.Scan { files: ["/synthetic/image.JPG"] } }
-    let scene = ui.Scene.open<Msg>(64, 800.0, 500.0)
-    scene.prefer(.Instant)
-    let shell = ui.Window.headless(.Dark)
-    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
-    assert scene.rect_of(ui.key("root").child("summary")).is_some()
-    assert scene.rect_of(ui.key("root").child("files")).is_some()
-    let cmds = ui.Cmds.new<Msg>()
-    on(mut state, .ToggleDetails, mut cmds)
-    scene.invalidate()
-    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
-    assert !state.details
-    assert scene.rect_of(ui.key("root").child("files")).is_none()
 }
