@@ -25,6 +25,7 @@ enum Msg {
     CycleAppearance
     ToggleLocalNotices
     ChooseOneTime
+    PasteOneTime
     PlanDraft
     ClearQueue
     ToggleDetails
@@ -168,6 +169,7 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
             v.button("pause", if s.settings.paused { tr(s, "Planung fortsetzen", "Resume planning") } else { tr(s, "Planung anhalten", "Pause planning") }, .TogglePause)
             if !s.settings.paused {
                 v.button("one-time", tr(s, "Einmalige Auswahl", "One-time selection"), .ChooseOneTime)
+                v.button("paste-one-time",tr(s,"Dateien einfügen","Paste files"),.PasteOneTime)
                 v.button("plan", tr(s, "Pfad einreihen", "Queue path"), .PlanDraft)
             }
         }
@@ -384,6 +386,20 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         }
         .ChooseOneTime => {
             if choose(mut s, true) is .Some(paths) { queue_paths(mut s, paths) }
+        }
+        .PasteOneTime => {
+            if !s.writable || s.settings.paused { return }
+            let paths = ui.desktop.clipboard_read_files() catch {
+                ui.desktop.Error.Unsupported => {
+                    s.status = tr(s,"Dateien aus der Zwischenablage werden auf dieser Plattform nicht unterstützt. Dateiauswahl verwenden.","Pasting files is unsupported on this platform. Use the file picker.")
+                    return
+                }, ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => {
+                    s.status = tr(s,"Dateien aus der Zwischenablage konnten nicht gelesen werden","Could not read files from clipboard")
+                    return
+                }
+            }
+            if paths.is_empty() { s.status = tr(s,"Keine Dateien in der Zwischenablage","No files in clipboard"); return }
+            queue_paths(mut s,paths)
         }
         .PlanDraft => { let paths: Vec<str> = [s.draft.clone()]; queue_paths(mut s, paths) }
         .Scan(i) => {

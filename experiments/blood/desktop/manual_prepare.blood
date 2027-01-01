@@ -29,8 +29,8 @@ fn manual_step(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, journal: str) -
     if snap.settings.paused { return false }
     if progress.index >= req.paths.len() { progress.done = true; c.with_mutex(|mut x| { x.report.manual = progress }); return true }
     let source = req.paths[progress.index]
-    let dedup = true
-    let policy: prime_scan.ConflictPolicy = .Ask
+    let dedup = snap.settings.dedup_default
+    let policy = snap.settings.conflict_default
     if watch_owner(snap.settings,source) is .Some(target) { dedup = target.dedup; policy = target.conflict }
     match prime_scan.prepare_watched_photo(journal,"local-preparation",source,dedup,policy) {
         .Ok(.Created { .. }) => progress.created += 1

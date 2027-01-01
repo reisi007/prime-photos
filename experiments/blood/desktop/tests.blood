@@ -524,3 +524,57 @@ test "manual local preparation notice is explicit and shown once" {
         assert initial("/state.json").settings.local_notices
     }
 }
+
+test "explicit clipboard file selection persists locally without repeated entries" {
+    provide { std.sys.MemFs,std.sys.Clock.Live,std.sys.Random.Live,ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/photos")?
+        std.sys.Fs.write("/photos/one.png",b"one")?
+        std.sys.Fs.write("/photos/two.png",b"two")?
+        let s=initial_local("/state.json","/dedup.sqlite3")
+        let cmds=ui.Cmds.new<Msg>()
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_files(["/photos/one.png","/photos/two.png"])
+        update(mut s,.PasteOneTime,mut cmds)
+        assert s.settings.one_time==["/photos/one.png","/photos/two.png"]
+        update(mut s,.PasteOneTime,mut cmds)
+        assert initial_local("/state.json","/dedup.sqlite3").settings.one_time==s.settings.one_time
+        assert s.manual_request.id==0
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_files([])
+        update(mut s,.PasteOneTime,mut cmds)
+        assert s.status.contains("Keine Dateien") && s.settings.one_time.len()==2
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(ui.desktop.Error.Unsupported))
+        update(mut s,.TogglePause,mut cmds)
+        let previous=s.status.clone()
+        update(mut s,.PasteOneTime,mut cmds)
+        assert s.status==previous
+        update(mut s,.TogglePause,mut cmds)
+        s.writable=false
+        let previous=s.status.clone()
+        update(mut s,.PasteOneTime,mut cmds)
+        assert s.status==previous
+        s.writable=true
+        update(mut s,.PasteOneTime,mut cmds)
+        assert s.status.contains("nicht unterstützt")
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(ui.desktop.Error.Failed { message:"fixture" }))
+        update(mut s,.PasteOneTime,mut cmds)
+        assert s.status.contains("nicht gelesen")
+        assert initial_local("/state.json","/dedup.sqlite3").settings.one_time==s.settings.one_time
+        assert s.manual_request.id==0
+    }
+}
+
+test "manual preparation uses copied defaults and target policy override" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.Fs.make_dir_all("/target")?
+        std.sys.Fs.write("/other/one.png",b"one")?
+        std.sys.Fs.write("/target/two.png",b"two")?
+        let settings=prime_scan.Settings {dedup_default:false,conflict_default:.Ignore,targets:[prime_scan.Target {path:"/target",dedup:true,conflict:.Replace}],one_time:["/other/one.png","/target/two.png"]}
+        let c=std.sync.Shared.new_mutex(WatchControl {settings:settings.clone(),manual_request:ManualRequest {id:1,paths:settings.one_time.clone()} })
+        defer std.sync.Shared.release_mutex(move c)
+        assert manual_step(c,"/journal.json") && manual_step(c,"/journal.json")
+        let .Ok(j)=prime_scan.read_journal("/journal.json","local-preparation") else { assert false; return }
+        assert j.items.len()==2 && j.accepted.is_empty()
+        assert !j.items[0].dedup && j.items[0].policy==.Ignore && j.items[0].status==.Pending
+        assert j.items[1].dedup && j.items[1].policy==.Replace && j.items[1].status==.Pending
+    }
+}
