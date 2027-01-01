@@ -1,0 +1,56 @@
+namespace prime_desktop
+
+@derive(Copy, Eq)
+enum ImportPreviewMsg { Noop }
+
+fn yn(value: bool) -> str { if value { "Ja / Yes" } else { "Nein / No" } }
+fn opt_text(value: Option<str>) -> str {
+    match value { .Some(text) => text.clone(), .None => "System / Default" }
+}
+fn opt_intent(value: Option<bool>) -> str {
+    match value { .Some(flag) => yn(flag), .None => "Nicht gesetzt / Unset" }
+}
+
+fn draw_import_preview(s: prime_scan.ImportPreview, mut v: ui.View<ImportPreviewMsg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("title", "Prime Photos — Importvorschau / Import preview", title)
+        v.text("notice", "Nur explizite TOML-Kopien · schreibgeschützt · keine Ordnerzugriffe oder Uploads / Explicit TOML copies only · read-only · no folder access or uploads", ui.StyleId.none())
+        v.scroll("details",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+            v.text("heading", "Einstellungen / Settings (preview only)", title)
+            v.text("language", "Sprache / Language: ${opt_text(s.config.language)}", ui.StyleId.none())
+            v.text("appearance", "Design / Appearance: ${s.config.appearance}", ui.StyleId.none())
+            v.text("paused", "Pausiert / Paused: ${yn(s.config.paused)}", ui.StyleId.none())
+            v.text("dedup", "Duplikate vermeiden / Dedup: ${yn(s.config.dedup_default)}", ui.StyleId.none())
+            v.text("conflict", "Neue Ziele / New-target conflict: ${s.config.conflict_resolution_default}", ui.StyleId.none())
+            v.text("notifications", "Benachrichtigungen / Notifications: ${yn(s.config.notifications)}", ui.StyleId.none())
+            v.text("sync", "Hintergrund / Background sync: ${yn(s.config.background_sync)}", ui.StyleId.none())
+            v.text("autostart", "Autostart-Wunsch / Autostart intent: ${opt_intent(s.config.autostart_enabled)}", ui.StyleId.none())
+            v.text("workers", "Parallelität / Workers: ${s.config.concurrency}", ui.StyleId.none())
+            v.text("rate", "Limit / Rate limit: ${yn(s.config.limit_enabled)} · ${s.config.limit_kbps} KB/s", ui.StyleId.none())
+            v.text("album", "Album: ${s.config.album_name}", ui.StyleId.none())
+            v.text("split", "Warteschlangenanteil / Queue ratio: ${s.config.backup_queue_ratio}", ui.StyleId.none())
+            v.text("note", "Werte werden nur angezeigt, nicht angewendet / Values are displayed, not applied.", ui.StyleId.none())
+            v.text("folders-heading", "Sicherungsziele / Backup targets: ${s.folders.len()}", title)
+            for i in 0..s.folders.len() {
+                let folder = s.folders[i]
+                v.col("folder${i}", ui.Box { gap: 4.0 }) { mut v =>
+                    v.text("name", folder.name, ui.StyleId.none())
+                    v.text("path", folder.path, ui.StyleId.none())
+                    v.text("flags", "Aktiv / Enabled: ${yn(folder.enabled)} · Dedup: ${yn(folder.dedup)}", ui.StyleId.none())
+                    v.text("policy", "Konflikt / Conflict: ${folder.conflict_resolution} · Inhalt / Content: ${folder.content_filter}", ui.StyleId.none())
+                    v.text("saved", "Gespeichert / Saved: ${folder.status} · ${folder.uploaded_files}/${folder.total_files} · ${folder.last_updated}", ui.StyleId.none())
+                }
+            }
+        }
+        v.text("footer", "Originaldateien und unbekannte Felder bleiben unverändert / Original files and unknown fields remain unchanged", ui.StyleId.none())
+    }
+}
+
+fn run_import_preview(config_copy: str, folders_copy: str) -> u8 needs { std.sys.Fs, ui.WindowHost } {
+    let loaded = prime_scan.load_import_preview(config_copy, folders_copy)
+    let .Ok(preview) = move loaded else { return 1u8 }
+    ui.app.run("Prime Photos — Import preview",900.0,760.0,move preview,draw_import_preview,|mut _s,move _msg,mut _cmds| {})
+}

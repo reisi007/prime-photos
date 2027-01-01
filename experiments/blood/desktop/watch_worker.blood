@@ -3,12 +3,13 @@ namespace prime_desktop
 @derive(Copy, Eq)
 enum WatchPhase { Stopped, Starting, Watching, Paused, Preparing, Blocked, Recovering }
 
-@derive(Copy, Eq)
+@derive(Eq)
 struct WatchReport {
     phase: WatchPhase = .Stopped
     prepared: u64 = 0
     already: u64 = 0
     missing: u64 = 0
+    manual: ManualProgress = ManualProgress {}
 }
 
 struct WatchControl {
@@ -17,10 +18,11 @@ struct WatchControl {
     exit: bool = false
     settings: prime_scan.Settings
     report: WatchReport = WatchReport {}
+    manual_request: ManualRequest = ManualRequest {}
 }
 
 fn watch_snapshot(c: std.sync.Shared<std.sync.Mutex<WatchControl>>) -> WatchControl {
-    c.with_mutex(|mut x| WatchControl { ui_ready: x.ui_ready, requested: x.requested, exit: x.exit, settings: x.settings.clone(), report: x.report })
+    c.with_mutex(|mut x| WatchControl { ui_ready: x.ui_ready, requested: x.requested, exit: x.exit, settings: x.settings.clone(), report: x.report.clone(), manual_request: x.manual_request.clone() })
 }
 fn watch_status(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, phase: WatchPhase, missing: u64 = 0) {
     c.with_mutex(|mut x| { x.report.phase = phase; x.report.missing = missing })
@@ -58,6 +60,7 @@ fn watch_session(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, path: str, at
         if std.tasks.scope_cancelled() { return }
         let snap = watch_snapshot(c)
         if !watch_current(snap,attached) { return }
+        let _ = manual_step(c,path)
         let collected = prime_watch_adapter.collect(mut w,mut pending,250u64) catch { std.sys.IoError { .. } => { watch_status(c,.Recovering); return } }
         if collected.rebuild { watch_status(c,.Recovering); return }
         let missing: u64 = 0
@@ -104,7 +107,7 @@ fn watch_worker(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, path: str) nee
         if std.tasks.scope_cancelled() { return }
         let snap = watch_snapshot(c)
         if snap.exit { return }
-        if !snap.requested || !watch_has_roots(snap.settings) { watch_status(c,.Stopped); watch_wait(); continue }
+        if !snap.requested || !watch_has_roots(snap.settings) { watch_status(c,.Stopped); if !manual_step(c,path) { watch_wait() }; continue }
         if snap.settings.paused { watch_status(c,.Paused); watch_wait(); continue }
         watch_status(c,.Starting)
         watch_session(c,path,snap.settings)

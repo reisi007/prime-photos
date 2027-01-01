@@ -28,6 +28,9 @@ enum Msg {
     ToggleDetails
     StartWatch
     StopWatch
+    PrepareSelection
+    RefreshJournal
+    ToggleJournalDetails
 }
 
 struct State {
@@ -47,6 +50,9 @@ struct State {
     watch_available: bool = false
     watch_requested: bool = false
     watch_report: WatchReport = WatchReport {}
+    manual_request: ManualRequest = ManualRequest {}
+    journal: JournalView = JournalView {}
+    journal_details: bool = false
 }
 
 fn tr(s: State, de: str, en: str) -> str {
@@ -163,12 +169,35 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
     draw_edit(s, mut v)
     v.row("queue-header", ui.Box { gap: 6.0 }) { mut v =>
         v.text("count", "${tr(s, "Einmalig vorgemerkt", "One-time pending")}: ${s.settings.one_time.len()}", ui.StyleId.none())
-        if s.writable && !s.settings.one_time.is_empty() { v.button("clear", tr(s, "Auswahl leeren", "Clear selection"), .ClearQueue) }
+        if s.writable && !s.settings.one_time.is_empty() { v.button("clear", tr(s, "Auswahl leeren (Journal bleibt)", "Clear selection (keep journal)"), .ClearQueue) }
     }
     v.scroll("queue", ui.Box { h: .Fixed(84.0), gap: 4.0 }) { mut v =>
         let limit = std.num.min(s.settings.one_time.len(), 100u64)
         for i in 0..limit { v.text("q${i}", s.settings.one_time[i], ui.StyleId.none()) }
         if limit < s.settings.one_time.len() { v.text("more", tr(s, "Weitere Dateien nicht angezeigt", "More files not shown"), muted) }
+    }
+
+    v.row("journal-actions",ui.Box { gap: 6.0 }) { mut v =>
+        if s.writable && s.watch_available && !s.settings.paused && !s.settings.one_time.is_empty() && (s.manual_request.id == 0 || (s.watch_report.manual.id == s.manual_request.id && s.watch_report.manual.done)) && s.journal.readable { v.button("prepare-selection",tr(s,"Auswahl lokal vorbereiten","Prepare selection locally"),.PrepareSelection) }
+        v.button("journal-refresh",tr(s,"Journal aktualisieren","Refresh journal"),.RefreshJournal)
+        v.button("journal-toggle",if s.journal_details { tr(s,"Journal ausblenden","Hide journal") } else { tr(s,"Journal anzeigen","Show journal") },.ToggleJournalDetails)
+    }
+    if !s.journal.readable { v.text("journal-error",tr(s,"Journal nicht lesbar – keine neue Vorbereitung","Journal unreadable – no new preparation"),muted) }
+    else { v.text("journal-summary","${tr(s,"Journal","Journal")}: ${s.journal.total} · ${tr(s,"Ausstehend","Pending")} ${s.journal.pending} · ${tr(s,"Zu prüfen","Needs attention")} ${s.journal.attention}",muted) }
+    if s.manual_request.id != 0 {
+        let m = s.watch_report.manual
+        if m.id != s.manual_request.id || !m.done { v.text("manual-status",tr(s,"Auswahl wartet / wird lokal vorbereitet","Selection queued / preparing locally"),muted) }
+        else if m.cancelled { v.text("manual-status",tr(s,"Auswahl geändert; bereits vorbereitete Dateien bleiben im Journal","Selection changed; already prepared files remain in journal"),muted) }
+        else { v.text("manual-status","${m.created} ${tr(s,"neu","new")} · ${m.already} ${tr(s,"bereits vorbereitet","already prepared")} · ${m.failed} ${tr(s,"nicht vorbereitet","not prepared")}",muted) }
+    }
+    if s.journal_details && s.journal.readable {
+        v.scroll("journal-lines",ui.Box { h:.Fixed(84.0),gap:4.0 }) { mut v =>
+            for i in 0..s.journal.lines.len() {
+                let line = s.journal.lines[i]
+                v.text("j${line.id}","${journal_label(s,line.status)}: ${line.source}",ui.StyleId.none())
+            }
+        }
+        if s.journal.total > s.journal.lines.len() { v.text("journal-more",tr(s,"Neueste 100 Journaleinträge","Latest 100 journal entries"),muted) }
     }
     v.text("summary", "${tr(s, "Fotos zuletzt gefunden", "Photos last found")}: ${s.report.files.len()} · ${tr(s, "Nicht lesbare Ordner", "Unreadable folders")}: ${s.report.skipped_dirs}", ui.StyleId.none())
     if s.report.truncated { v.text("limit", tr(s, "Nur Teilmenge: Scan-Limit erreicht", "Partial result: scan limit reached"), muted) }
@@ -226,6 +255,7 @@ fn commit(mut s: State, updated: prime_scan.Settings) needs { std.sys.Fs } {
         return
     }
     if prime_scan.save_state(s.state_path, updated).is_ok() {
+        if s.manual_request.id != 0 && s.settings.one_time != updated.one_time { s.manual_request.cancelled = true }
         s.settings = updated.clone()
         refresh_sources(mut s)
         s.status = tr(s, "Gespeichert", "Saved")
@@ -364,6 +394,13 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         .StopWatch => s.watch_requested = false
         .TogglePause => { let candidate = s.settings.clone(); candidate.paused = !candidate.paused; commit(mut s, candidate) }
         .ToggleLanguage => { let candidate = s.settings.clone(); candidate.german = !candidate.german; commit(mut s, candidate) }
+        .PrepareSelection => {
+            if s.writable && s.watch_available && !s.settings.paused && !s.settings.one_time.is_empty() && s.journal.readable && (s.manual_request.id == 0 || (s.watch_report.manual.id == s.manual_request.id && s.watch_report.manual.done)) && s.manual_request.id < std.u64.MAX {
+                s.manual_request = ManualRequest { id: s.manual_request.id + 1, paths: s.settings.one_time.clone() }
+            }
+        }
+        .RefreshJournal => s.journal = read_journal_view(journal_for_state(s.state_path))
+        .ToggleJournalDetails => s.journal_details = !s.journal_details
         .ClearQueue => { let candidate = s.settings.clone(); candidate.one_time.clear(); commit(mut s, candidate) }
     }
 }
@@ -371,8 +408,8 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
 fn initial(path: str) -> State needs { std.sys.Fs } {
     let loaded = prime_scan.load_state(path)
     match move loaded {
-        .Ok(settings) => { let s = State { state_path: path.clone(), settings: move settings }; refresh_sources(mut s); s }
-        .Err(_) => State { state_path: path.clone(), settings: prime_scan.Settings {}, writable: false,
+        .Ok(settings) => { let s = State { state_path: path.clone(), settings: move settings }; refresh_sources(mut s); s.journal = read_journal_view(journal_for_state(path)); s }
+        .Err(_) => State { state_path: path.clone(), settings: prime_scan.Settings {}, writable: false, journal: JournalView { readable: false },
             status: "Lokaler Zustand nicht lesbar – keine Änderungen möglich / Cannot read local state – changes disabled" }
     }
 }
@@ -388,14 +425,26 @@ fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, 
         let r = ui.app.Runner.open<ui.app.Main,Msg>()
         defer r.close()
         let opened = false
+        let journal_dirty = false
+        let next_journal_refresh: u64 = 0
         loop {
             let snap = watch_snapshot(c)
-            if snap.report != s.watch_report { s.watch_report = snap.report; r.invalidate_all() }
+            if snap.report != s.watch_report {
+                if snap.report.prepared != s.watch_report.prepared || snap.report.manual.created != s.watch_report.manual.created || snap.report.manual.id != s.watch_report.manual.id || snap.report.manual.done != s.watch_report.manual.done { journal_dirty = true }
+                s.watch_report = snap.report
+                r.invalidate_all()
+            }
+            if journal_dirty && std.sys.Clock.now() >= next_journal_refresh {
+                s.journal = read_journal_view(journal_path)
+                journal_dirty = false
+                next_journal_refresh = std.sys.Clock.now().saturating_add(1000000000u64)
+                r.invalidate_all()
+            }
             if task.is_finished() && s.watch_available { s.watch_available = false; s.watch_requested = false; r.invalidate_all() }
-            r.set_idle_wait_ms(if s.watch_requested || s.watch_report.phase != .Stopped { 250u64 } else { 1000u64 })
+            r.set_idle_wait_ms(if s.watch_requested || s.watch_report.phase != .Stopped || (s.manual_request.id != 0 && (s.watch_report.manual.id != s.manual_request.id || !s.watch_report.manual.done)) { 250u64 } else { 1000u64 })
             let more = r.next(mut s,|_s,mut sh| { sh.window(ui.app.MAIN,"Prime Photos — Blood Experimental",900.0,760.0) },|_id,st,mut v| draw(st,mut v),|mut st,move msg,mut cmds| update(mut st,move msg,mut cmds))
             if r.is_open(ui.app.MAIN) { opened = true }
-            c.with_mutex(|mut x| { x.requested = s.watch_requested && s.writable; x.settings = s.settings.clone() })
+            c.with_mutex(|mut x| { x.requested = s.watch_requested && s.writable; x.settings = s.settings.clone(); x.manual_request = if s.writable { s.manual_request.clone() } else { ManualRequest {} } })
             if !more || !opened { break }
         }
         c.with_mutex(|mut x| { x.exit = true; x.requested = false })
@@ -406,6 +455,7 @@ fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     provide { std.os.Libc, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let args = std.os.args()
+        if args.len() == 3 && args[0] == "--preview-import" { return run_import_preview(args[1],args[2]) }
         if args.len() > 1 { return 1 }
         let .Some(base) = std.sys.state_dir() else { return 1 }
         let dir = std.path.join_in(std.path.host_flavor(),base,"prime-photos-blood-experiment")

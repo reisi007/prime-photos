@@ -278,3 +278,146 @@ test "desktop instance lock excludes a second launch and allows reopening after 
         assert std.sys.Fs.lstat(sentinel)?.kind == .File
     }
 }
+
+test "native TOML preview has no scan reveal watch or save controls" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        std.sys.Fs.write("/config-copy.toml", b"paused=true\nfuture_setting='untouched'\n")?
+        std.sys.Fs.write("/folders-copy.toml", b"[[folders]]\npath='/synthetic/nonexistent'\n")?
+        let .Ok(s) = prime_scan.load_import_preview("/config-copy.toml","/folders-copy.toml") else { assert false; return }
+        let scene = ui.Scene.open<ImportPreviewMsg>(256, 900.0, 760.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw_import_preview)
+        assert scene.rect_of(ui.key("root").child("notice")).is_some()
+        assert scene.rect_of(ui.key("root").child("details")).is_some()
+        assert scene.rect_of(ui.key("root").child("source")).is_none()
+        assert scene.rect_of(ui.key("root").child("watch-controls")).is_none()
+        assert scene.rect_of(ui.key("root").child("actions")).is_none()
+        assert ui.desktop.MemoryDesktopCtrl.revealed_files().is_empty()
+        assert ui.desktop.MemoryDesktopCtrl.open_calls().is_empty()
+        assert std.sys.Fs.read_text("/config-copy.toml")? == "paused=true\nfuture_setting='untouched'\n"
+        assert std.sys.Fs.read_text("/folders-copy.toml")? == "[[folders]]\npath='/synthetic/nonexistent'\n"
+    }
+}
+
+test "manual local preparation is explicit, paused, idempotent and journal history survives selection clear" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/photos")?
+        std.sys.Fs.write("/photos/one.png",b"synthetic one")?
+        std.sys.Fs.write("/photos/two.png",b"synthetic two")?
+        let s = initial("/state.json")
+        let cmds = ui.Cmds.new<Msg>()
+        s.watch_available = true
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/photos/one.png","/photos/two.png"]))
+        update(mut s,.ChooseOneTime,mut cmds)
+        assert s.settings.one_time.len() == 2 && s.manual_request.id == 0
+        assert read_journal_view("/journal.json").total == 0
+        update(mut s,.PrepareSelection,mut cmds)
+        assert s.manual_request.id == 1
+        let c = std.sync.Shared.new_mutex(WatchControl { settings:s.settings.clone(),manual_request:s.manual_request.clone() })
+        defer std.sync.Shared.release_mutex(move c)
+        c.with_mutex(|mut x| { x.settings.paused = true })
+        assert !manual_step(c,"/journal.json")
+        assert read_journal_view("/journal.json").total == 0
+        c.with_mutex(|mut x| { x.settings.paused = false })
+        assert manual_step(c,"/journal.json")
+        assert read_journal_view("/journal.json").total == 1
+        assert manual_step(c,"/journal.json")
+        assert watch_snapshot(c).report.manual.done && watch_snapshot(c).report.manual.created == 2
+        assert !manual_step(c,"/journal.json")
+        s.watch_report = watch_snapshot(c).report
+        update(mut s,.RefreshJournal,mut cmds)
+        assert s.journal.total == 2 && s.journal.pending == 2
+        assert s.journal.lines[0].id > s.journal.lines[1].id
+        update(mut s,.PrepareSelection,mut cmds)
+        c.with_mutex(|mut x| { x.manual_request = s.manual_request.clone() })
+        assert manual_step(c,"/journal.json") && manual_step(c,"/journal.json")
+        assert watch_snapshot(c).report.manual.already == 2
+        assert read_journal_view("/journal.json").total == 2
+        update(mut s,.ClearQueue,mut cmds)
+        assert s.settings.one_time.is_empty() && s.manual_request.cancelled
+        let reopened = initial("/state.json")
+        assert reopened.journal.total == 2 && reopened.settings.one_time.is_empty()
+        assert std.sys.Fs.read_text("/photos/one.png")? == "synthetic one"
+        assert std.sys.Fs.read_text("/photos/two.png")? == "synthetic two"
+    }
+}
+
+test "changing manual selection stops pending work without losing already prepared photo" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/photos")?
+        std.sys.Fs.write("/photos/one.png",b"one")?
+        std.sys.Fs.write("/photos/two.png",b"two")?
+        let settings = prime_scan.Settings { one_time:["/photos/one.png","/photos/two.png"] }
+        let c = std.sync.Shared.new_mutex(WatchControl { settings:settings.clone(),manual_request:ManualRequest { id:1,paths:settings.one_time.clone() } })
+        defer std.sync.Shared.release_mutex(move c)
+        assert manual_step(c,"/journal.json")
+        c.with_mutex(|mut x| { x.settings.one_time.clear() })
+        assert manual_step(c,"/journal.json") && watch_snapshot(c).report.manual.cancelled
+        assert !manual_step(c,"/journal.json")
+        assert read_journal_view("/journal.json").total == 1
+    }
+}
+
+test "native worker prepares explicit manual selection without starting watcher" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("prime_manual_worker")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let photo = temp.join("manual.png")?
+        let journal = temp.join("journal.json")?
+        std.sys.Fs.write(photo,b"manual fixture")?
+        let settings = prime_scan.Settings { one_time: [photo.clone()] }
+        let c = std.sync.Shared.new_mutex(WatchControl { settings })
+        defer std.sync.Shared.release_mutex(move c)
+        assert std.tasks.Tasks.carrier_limit() >= 2
+        scope {
+            let task = fork { watch_worker(c,journal) }
+            defer c.with_mutex(|mut x| { x.exit = true; x.requested = false })
+            c.with_mutex(|mut x| { x.ui_ready = true })
+            watch_wait()
+            assert prepared_count(journal) == 0
+            c.with_mutex(|mut x| { x.manual_request = ManualRequest { id: 1, paths: [photo.clone()] } })
+            for _i in 0..40u64 { if watch_snapshot(c).report.manual.id == 1 && watch_snapshot(c).report.manual.done { break }; watch_wait() }
+            let report = watch_snapshot(c).report
+            assert report.phase == .Stopped && report.manual.done && report.manual.created == 1
+            assert prepared_count(journal) == 1
+            c.with_mutex(|mut x| { x.exit = true; x.requested = false })
+            std.tasks.Task.join_ok(move task)
+        }
+        let .Ok(j) = prime_scan.read_journal(journal,"local-preparation") else { assert false; return }
+        assert j.items.len() == 1 && j.items[0].status == .Pending && j.items[0].attempts == 0
+        assert j.accepted.is_empty()
+        assert std.sys.Fs.read_text(photo)? == "manual fixture"
+    }
+}
+
+test "clear and identical reselect cannot resume cancelled manual work" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/photos")?
+        std.sys.Fs.write("/photos/one.png",b"one")?
+        std.sys.Fs.write("/photos/two.png",b"two")?
+        let s = initial("/state.json")
+        let cmds = ui.Cmds.new<Msg>()
+        s.watch_available = true
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/photos/one.png","/photos/two.png"]))
+        update(mut s,.ChooseOneTime,mut cmds)
+        update(mut s,.PrepareSelection,mut cmds)
+        let c = std.sync.Shared.new_mutex(WatchControl { settings:s.settings.clone(),manual_request:s.manual_request.clone() })
+        defer std.sync.Shared.release_mutex(move c)
+        assert manual_step(c,"/journal.json")
+        update(mut s,.ClearQueue,mut cmds)
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/photos/one.png","/photos/two.png"]))
+        update(mut s,.ChooseOneTime,mut cmds)
+        assert s.manual_request.cancelled && s.settings.one_time == s.manual_request.paths
+        c.with_mutex(|mut x| { x.settings = s.settings.clone(); x.manual_request = s.manual_request.clone() })
+        assert manual_step(c,"/journal.json") && watch_snapshot(c).report.manual.cancelled
+        assert !manual_step(c,"/journal.json") && read_journal_view("/journal.json").total == 1
+        s.watch_report = watch_snapshot(c).report
+        update(mut s,.RefreshJournal,mut cmds)
+        update(mut s,.PrepareSelection,mut cmds)
+        assert s.manual_request.id == 2 && !s.manual_request.cancelled
+        c.with_mutex(|mut x| { x.manual_request = s.manual_request.clone() })
+        assert manual_step(c,"/journal.json") && manual_step(c,"/journal.json")
+        assert read_journal_view("/journal.json").total == 2
+    }
+}

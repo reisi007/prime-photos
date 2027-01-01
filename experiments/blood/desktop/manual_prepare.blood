@@ -1,0 +1,43 @@
+namespace prime_desktop
+
+@derive(Eq)
+struct ManualRequest {
+    id: u64 = 0
+    paths: Vec<str> = []
+    cancelled: bool = false
+}
+@derive(Copy, Eq)
+struct ManualProgress {
+    id: u64 = 0
+    index: u64 = 0
+    created: u64 = 0
+    already: u64 = 0
+    failed: u64 = 0
+    done: bool = true
+    cancelled: bool = false
+}
+
+fn manual_step(c: std.sync.Shared<std.sync.Mutex<WatchControl>>, journal: str) -> bool needs { std.sys.Fs } {
+    let snap = watch_snapshot(c)
+    let req = snap.manual_request
+    if snap.exit || req.id == 0 { return false }
+    let progress = snap.report.manual
+    if progress.id != req.id { progress = ManualProgress { id: req.id, done: false } }
+    if progress.done { return false }
+    if req.cancelled || req.paths != snap.settings.one_time { progress.cancelled = true; progress.done = true; c.with_mutex(|mut x| { x.report.manual = progress }); return true }
+    if snap.settings.paused { return false }
+    if progress.index >= req.paths.len() { progress.done = true; c.with_mutex(|mut x| { x.report.manual = progress }); return true }
+    let source = req.paths[progress.index]
+    let dedup = true
+    let policy: prime_scan.ConflictPolicy = .Ask
+    if watch_owner(snap.settings,source) is .Some(target) { dedup = target.dedup; policy = target.conflict }
+    match prime_scan.prepare_watched_photo(journal,"local-preparation",source,dedup,policy) {
+        .Ok(.Created { .. }) => progress.created += 1
+        .Ok(.AlreadyPrepared { .. }) => progress.already += 1
+        .Ok(.Blocked) | .Err(_) => progress.failed += 1
+    }
+    progress.index += 1
+    if progress.index >= req.paths.len() { progress.done = true }
+    c.with_mutex(|mut x| { x.report.manual = progress })
+    true
+}

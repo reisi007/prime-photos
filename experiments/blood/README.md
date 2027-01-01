@@ -291,3 +291,34 @@ any real profile is opened or changed. No cloud account or secure-store access.
 
 Verified Linux: frozen check, 0 lint findings, 44/44 native tests and five
 cross-engine cases all passed.
+
+## Explicit legacy-settings preview and local selection preparation
+
+For an intermediate compatibility check, create two **nonsecret copies** of
+config.toml and folders.toml and select their absolute paths explicitly:
+
+    target/prime-desktop --preview-import /absolute/nonsecret-config-copy.toml /absolute/nonsecret-folders-copy.toml
+
+This launches a separate read-only preview, before normal experiment state,
+locking, watcher or journal initialization. The bounded regular-file reads and
+pure TOML parser project representative nonsecret fields, folder order and
+settings into the preview. Neither source file is modified; no unknown raw
+fields are rendered, no listed target path is resolved, and no existing profile
+is automatically searched. It displays values without applying them. A malformed
+or too-large copy fails closed. This is not a production migration or a test of
+actual account/login compatibility.
+
+The regular experiment also provides an explicit local preparation action for
+the one-time selection and a journal summary/latest 100 entries. Preparation
+runs in the existing worker, including when folder watching is stopped, and
+honors pause and sticky cancellation when the selection changes. Clearing the
+selection never removes already prepared journal entries. Re-adding identical
+paths does not resume a cancelled generation without another deliberate action.
+Existing journal entries are not represented as successful uploads. Only the
+isolated experimental JSON journal is used in this UI slice; the native SQLite
+compatibility adapter still requires integration before production cutover.
+No external account or existing profile is accessed. A current file preparation
+can finish before a subsequent stop/selection change takes effect.
+
+Verified Linux: frozen check, 0 lint findings, 50/50 native tests and CLI PNG smoke.
+No actual platform window was opened.

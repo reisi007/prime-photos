@@ -1,0 +1,59 @@
+namespace prime_scan
+
+pub struct ImportPreview {
+    config: prime_toml_fixture.ConfigView
+    folders: Vec<prime_toml_fixture.FolderView>
+}
+
+const MAX_IMPORT_COPY_BYTES: u64 = 1048576
+
+fn read_import_copy(path: str) -> Result<str, StateError> needs { std.sys.Fs } {
+    if !valid_source(path) { return .Err(.Invalid) }
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    if st.kind != .File { return .Err(.Invalid) }
+    if st.len > MAX_IMPORT_COPY_BYTES { return .Err(.TooLarge) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_IMPORT_COPY_BYTES) catch { std.sys.IoError { .. } => return .Err(.Unreadable) }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .Err(.Invalid) }
+    .Ok(text)
+}
+
+pub fn load_import_preview(config_copy: str, folders_copy: str) -> Result<ImportPreview, StateError> needs { std.sys.Fs } {
+    if config_copy == folders_copy { return .Err(.Invalid) }
+    let config_read = read_import_copy(config_copy)
+    let config_text = match move config_read { .Ok(value) => value, .Err(error) => return .Err(error) }
+    let folder_read = read_import_copy(folders_copy)
+    let folders_text = match move folder_read { .Ok(value) => value, .Err(error) => return .Err(error) }
+    let config_result: Option<prime_toml_fixture.ConfigView> = try prime_toml_fixture.read_config(config_text)
+    let .Some(config) = move config_result else { return .Err(.Invalid) }
+    let folders_result: Option<prime_toml_fixture.FoldersView> = try prime_toml_fixture.read_folders(folders_text)
+    let .Some(folders) = move folders_result else { return .Err(.Invalid) }
+    if folders.folders.len() > MAX_TARGETS { return .Err(.TooLarge) }
+    for folder in folders.folders {
+        if folder.path.is_empty() || folder.path.len() > 4096 { return .Err(.Invalid) }
+    }
+    config.raw = ""
+    .Ok(ImportPreview { config: move config, folders: move folders.folders })
+}
+
+test "explicit TOML copy preview preserves source and does not resolve targets" {
+    provide { std.sys.MemFs } {
+        let config = "# unknown stays\npaused = true\nlanguage = 'de'\nfuture_setting = 'fixture only'\n"
+        let folders = "[[folders]]\npath='/synthetic/not-present'\nfuture_target='fixture only'\n[[folders]]\npath='/synthetic/other'\ndedup=false\nenabled=false\nconflict_resolution='ask'\n"
+        std.sys.Fs.write("/config-copy.toml",std.bytes.of_str(config))?
+        std.sys.Fs.write("/folders-copy.toml",std.bytes.of_str(folders))?
+        let .Ok(preview) = load_import_preview("/config-copy.toml","/folders-copy.toml") else { assert false; return }
+        assert preview.config.paused && preview.config.language == .Some("de")
+        assert preview.config.raw.is_empty()
+        assert preview.folders.len() == 2
+        assert preview.folders[0].path == "/synthetic/not-present"
+        assert preview.folders[0].conflict_resolution == "saveasnew"
+        assert !preview.folders[1].enabled && !preview.folders[1].dedup && preview.folders[1].conflict_resolution == "ask"
+        assert std.sys.Fs.read_text("/config-copy.toml")? == config
+        assert std.sys.Fs.read_text("/folders-copy.toml")? == folders
+        assert load_import_preview("relative.toml","/folders-copy.toml") is .Err(.Invalid)
+        assert load_import_preview("/config-copy.toml","/config-copy.toml") is .Err(.Invalid)
+        std.sys.Fs.write("/invalid-copy.toml",b"paused='bad'")?
+        assert load_import_preview("/invalid-copy.toml","/folders-copy.toml") is .Err(.Invalid)
+        assert std.sys.Fs.read_text("/invalid-copy.toml")? == "paused='bad'"
+    }
+}

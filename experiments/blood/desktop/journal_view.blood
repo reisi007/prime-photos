@@ -1,0 +1,53 @@
+namespace prime_desktop
+
+@derive(Eq)
+struct JournalLine {
+    id: u64
+    source: str
+    status: prime_scan.JournalStatus
+}
+@derive(Eq)
+struct JournalView {
+    readable: bool = true
+    total: u64 = 0
+    pending: u64 = 0
+    attention: u64 = 0
+    lines: Vec<JournalLine> = []
+}
+
+fn journal_for_state(path: str) -> str {
+    let parent = std.path.parent_in(std.path.host_flavor(),path) catch { std.NotFound { .. } => return "" }
+    std.path.join_in(std.path.host_flavor(),parent,"journal.json")
+}
+fn read_journal_view(path: str) -> JournalView needs { std.sys.Fs } {
+    if path.is_empty() { return JournalView { readable: false } }
+    let .Ok(j) = move prime_scan.read_journal(path,"local-preparation") else { return JournalView { readable: false } }
+    let result = JournalView { total: j.items.len() }
+    for i in 0..j.items.len() {
+        let item = j.items[i]
+        match item.status {
+            .Pending | .RetryPending => result.pending += 1
+            .InFlight | .NeedsDecision { .. } | .Uncertain | .Failed | .SourceStale => result.attention += 1
+            _ => {}
+        }
+    }
+    let limit = std.num.min(j.items.len(),100u64)
+    for offset in 0..limit {
+        let i = j.items.len() - offset - 1
+        let item = j.items[i]
+        result.lines.push(JournalLine { id: item.id, source: item.source.clone(), status: item.status.clone() })
+    }
+    result
+}
+fn journal_label(s: State,status: prime_scan.JournalStatus) -> str {
+    match status {
+        .Pending => tr(s,"Lokal vorbereitet","Prepared locally")
+        .RetryPending => tr(s,"Wiederholung ausständig","Retry pending")
+        .InFlight | .Uncertain => tr(s,"Klärung erforderlich","Needs reconciliation")
+        .NeedsDecision { .. } => tr(s,"Entscheidung erforderlich","Needs decision")
+        .SourceStale => tr(s,"Datei geändert","Source changed")
+        .Failed => tr(s,"Fehlgeschlagen","Failed")
+        .Ignored => tr(s,"Ignoriert","Ignored")
+        .Uploaded { .. } | .Present { .. } | .Unchanged { .. } => tr(s,"Früherer Journaleintrag","Historical journal entry")
+    }
+}
