@@ -249,10 +249,28 @@ On the pinned toolchain from this directory:
     blood --frozen build prime_sqlite_fixture.main -o target/prime-sqlite-fixture
     python3 sqlite_fixture_smoke.py target/prime-sqlite-fixture
 
-All three cross-engine cases passed on Linux, including exact preservation of
+All four cross-engine cases passed on Linux, including exact preservation of
 legacy/current rows and ordered queue, transactional rollback, and failure on
-malformed legacy. Keep the existing format instead of converting to JSON; any
+malformed legacy and a conflicting schema with additive DDL rollback. Keep the existing format instead of converting to JSON; any
 future one-time migration must use a consistent backup/copy, original app
 stopped, verified integrity and rollback before an explicit cutover. No drops
 or destructive repair; do not treat successful fixture results as permission
 to operate on a real profile or reuse authentication secrets.
+
+## Existing configuration formats: read-only TOML compatibility proof
+
+The separate capability-free prime_toml_fixture package uses the official
+pinned Blood TOML parser. It tests representative nonsecret portions of the
+existing config.toml and folders.toml formats, including historical defaults,
+folder order, current content/filter and conflict options, and preserving raw
+unknown fields/comments. Specifically the global conflict default is replace,
+while a legacy folder entry without its conflict setting is saveasnew. Invalid
+known field types or enum values are rejected rather than silently defaulted.
+The tested comment-preserving edit occurs only in a synthetic in-memory
+string. There are no filesystem, network or credentials capabilities and no
+profile migration or production UI activation. Some production fields and
+whole-schema compatibility still need implementation and verification.
+
+Final native workspace verification on Linux: 43/43 tests, 0 lint findings,
+including four TOML fixture tests and all earlier watcher/single-instance
+checks. The separate SQLite smoke additionally proves four cross-engine cases.

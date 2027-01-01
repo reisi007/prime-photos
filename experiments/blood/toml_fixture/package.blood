@@ -1,0 +1,6 @@
+Package {
+    name: "prime_toml_fixture"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "toml", source: .Blood }]
+}

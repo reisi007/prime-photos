@@ -1,0 +1,174 @@
+namespace prime_toml_fixture
+
+@derive(Copy, Eq)
+pub enum CompatError { InvalidField }
+
+pub struct ConfigView {
+    raw: str
+    notifications: bool
+    background_sync: bool
+    paused: bool
+    dedup_default: bool
+    conflict_resolution_default: str
+    album_name: str
+    language: Option<str>
+    appearance: str
+    autostart_enabled: Option<bool>
+    concurrency: i64
+    limit_enabled: bool
+    limit_kbps: i64
+    backup_queue_ratio: f64
+}
+
+pub struct FolderView {
+    path: str
+    name: str
+    enabled: bool
+    dedup: bool
+    conflict_resolution: str
+    content_filter: str
+    total_files: i64
+    uploaded_files: i64
+    last_updated: str
+    status: str
+}
+
+pub struct FoldersView {
+    raw: str
+    folders: Vec<FolderView>
+}
+
+fn opt_bool(doc: toml.Value, key: str) -> Option<bool> fails { CompatError } {
+    if doc.get(key) is .None { return .None }
+    let .Some(value) = doc.get_bool(key) else { fail CompatError.InvalidField }
+    .Some(value)
+}
+fn opt_str(doc: toml.Value, key: str) -> Option<str> fails { CompatError } {
+    if doc.get(key) is .None { return .None }
+    let .Some(value) = doc.get_str(key) else { fail CompatError.InvalidField }
+    .Some(value)
+}
+fn opt_uint(doc: toml.Value, key: str) -> Option<i64> fails { CompatError } {
+    if doc.get(key) is .None { return .None }
+    let .Some(value) = doc.get_int(key) else { fail CompatError.InvalidField }
+    if value < 0 { fail CompatError.InvalidField }
+    .Some(value)
+}
+fn conflict(value: str) -> str fails { CompatError } {
+    if value != "ask" && value != "ignore" && value != "saveasnew" && value != "replace" { fail CompatError.InvalidField }
+    value.clone()
+}
+fn status(value: str) -> str fails { CompatError } {
+    if value != "idle" && value != "scanning" && value != "uploading" && value != "paused" && value != "notfound" && value != "done" && value != "error" { fail CompatError.InvalidField }
+    value.clone()
+}
+fn filter(value: str) -> str fails { CompatError } {
+    if value != "photos" && value != "videos" && value != "photosandvideo" { fail CompatError.InvalidField }
+    value.clone()
+}
+
+pub fn read_config(text: str) -> ConfigView fails { toml.Error, CompatError } {
+    let doc = toml.parse_with(text, .V1_0)?
+    let appearance = opt_str(doc,"appearance")? ?? "system"
+    if appearance != "system" && appearance != "light" && appearance != "dark" { fail CompatError.InvalidField }
+    let workers = opt_uint(doc,"concurrency")? ?? 3
+    let speed = opt_uint(doc,"limit_kbps")? ?? 100
+    if speed > 4294967295 { fail CompatError.InvalidField }
+    let ratio: f64 = if doc.get("backup_queue_ratio") is .None { 0.35 } else {
+        let .Some(value) = doc.get_float("backup_queue_ratio") else { fail CompatError.InvalidField }
+        if value - value != 0.0 { 0.35 } else if value < 0.20 { 0.20 } else if value > 0.80 { 0.80 } else { value }
+    }
+    ConfigView {
+        raw: text.clone(), notifications: opt_bool(doc,"notifications")? ?? true,
+        background_sync: opt_bool(doc,"background_sync")? ?? true,
+        paused: opt_bool(doc,"paused")? ?? false, dedup_default: opt_bool(doc,"dedup_default")? ?? true,
+        conflict_resolution_default: conflict(opt_str(doc,"conflict_resolution_default")? ?? "replace")?,
+        album_name: opt_str(doc,"album_name")? ?? "", language: opt_str(doc,"language")?,
+        appearance: appearance, autostart_enabled: opt_bool(doc,"autostart_enabled")?,
+        concurrency: if workers < 1 { 1 } else if workers > 8 { 8 } else { workers },
+        limit_enabled: opt_bool(doc,"limit_enabled")? ?? false, limit_kbps: speed,
+        backup_queue_ratio: ratio,
+    }
+}
+
+pub fn read_folders(text: str) -> FoldersView fails { toml.Error, CompatError } {
+    let doc = toml.parse_with(text, .V1_0)?
+    let folders = Vec.new<FolderView>()
+    if doc.get("folders") is .Some(_) {
+        let .Some(items) = doc.get_array("folders") else { fail CompatError.InvalidField }
+        for item in items {
+            let .Some(path) = opt_str(item,"path")? else { fail CompatError.InvalidField }
+            folders.push(FolderView {
+                path: path, name: opt_str(item,"name")? ?? "", enabled: opt_bool(item,"enabled")? ?? true,
+                dedup: opt_bool(item,"dedup")? ?? true,
+                conflict_resolution: conflict(opt_str(item,"conflict_resolution")? ?? "saveasnew")?,
+                content_filter: filter(opt_str(item,"content_filter")? ?? "photos")?,
+                total_files: opt_uint(item,"total_files")? ?? 0, uploaded_files: opt_uint(item,"uploaded_files")? ?? 0,
+                last_updated: opt_str(item,"last_updated")? ?? "", status: status(opt_str(item,"status")? ?? "idle")?,
+            })
+        }
+    }
+    FoldersView { raw: text.clone(), folders: move folders }
+}
+
+test "legacy config defaults preserve original TOML bytes" {
+    let source = "# future config field\nfuture_setting = 'leave alone'\n"
+    let config = read_config(source)?
+    assert config.raw == source
+    assert config.notifications && config.background_sync && config.dedup_default
+    assert !config.paused && !config.limit_enabled
+    assert config.conflict_resolution_default == "replace"
+    assert config.appearance == "system" && config.album_name == ""
+    assert config.language is .None
+    assert config.autostart_enabled is .None
+    assert config.concurrency == 3 && config.limit_kbps == 100
+    assert config.backup_queue_ratio == 0.35
+}
+
+test "current config options and in-memory edit preserve unknown comments" {
+    let source = "# settings\nnotifications = false\nbackground_sync = false\npaused = true # keep\nappearance = 'dark'\nlanguage = 'de'\nconcurrency = 99\nlimit_enabled = true\nlimit_kbps = 250\nbackup_queue_ratio = 0.4\ndedup_default = false\nconflict_resolution_default = 'ask'\nautostart_enabled = false\nalbum_name = 'Test Album'\nfuture_setting = 'leave alone' # unknown\n"
+    let config = read_config(source)?
+    assert config.raw == source
+    assert !config.notifications && !config.background_sync && config.paused
+    assert config.appearance == "dark" && config.language == .Some("de")
+    assert config.concurrency == 8 && config.limit_enabled && config.limit_kbps == 250
+    assert config.backup_queue_ratio == 0.4
+    assert !config.dedup_default && config.conflict_resolution_default == "ask"
+    assert config.autostart_enabled == .Some(false) && config.album_name == "Test Album"
+    let edited = toml.set_value_with(source, "paused", "false", .V1_0)?
+    assert edited == source.replace("paused = true # keep", "paused = false # keep")
+    assert !read_config(edited)?.paused
+    assert config.raw == source
+}
+
+test "folder defaults are distinct from global config defaults" {
+    let source = "# retained order\n[[folders]]\npath = '/synthetic/a'\nfuture_target = 'preserve'\n[[folders]]\npath = '/synthetic/b'\nname = 'B'\nenabled = false\ndedup = false\nconflict_resolution = 'replace'\ncontent_filter = 'photosandvideo'\ntotal_files = 4\nuploaded_files = 3\nlast_updated = '2027-01-01'\nstatus = 'notfound'\n"
+    let data = read_folders(source)?
+    assert data.raw == source && data.folders.len() == 2
+    assert data.folders[0].path == "/synthetic/a" && data.folders[0].name == ""
+    assert data.folders[0].enabled && data.folders[0].dedup
+    assert data.folders[0].conflict_resolution == "saveasnew" && data.folders[0].content_filter == "photos"
+    assert data.folders[0].total_files == 0 && data.folders[0].uploaded_files == 0
+    assert data.folders[0].status == "idle" && data.folders[0].last_updated == ""
+    assert data.folders[1].path == "/synthetic/b" && data.folders[1].name == "B"
+    assert !data.folders[1].enabled && !data.folders[1].dedup
+    assert data.folders[1].conflict_resolution == "replace" && data.folders[1].content_filter == "photosandvideo"
+    assert data.folders[1].total_files == 4 && data.folders[1].uploaded_files == 3
+    assert data.folders[1].status == "notfound" && data.folders[1].last_updated == "2027-01-01"
+    assert read_folders("")?.folders.is_empty()
+}
+
+test "malformed or wrongly typed settings fail rather than assume defaults" {
+    let bad1: Option<ConfigView> = try read_config("paused = 'yes'")
+    assert bad1 is .None
+    let bad2: Option<ConfigView> = try read_config("appearance = 'pink'")
+    assert bad2 is .None
+    let bad3: Option<ConfigView> = try read_config("concurrency = -1")
+    assert bad3 is .None
+    let bad4: Option<ConfigView> = try read_config("paused = true\npaused = false")
+    assert bad4 is .None
+    let bad5: Option<FoldersView> = try read_folders("[[folders]]\nname='missing path'")
+    assert bad5 is .None
+    let bad6: Option<FoldersView> = try read_folders("[[folders]]\npath='/synthetic/a'\nstatus='unknown'")
+    assert bad6 is .None
+}

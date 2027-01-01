@@ -62,3 +62,27 @@ with tempfile.TemporaryDirectory(prefix='prime-blood-sqlite-') as tmp:
         assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
         assert list(db.iterdump()) == before, 'failed migration changed schema or data'
     print('malformed legacy: rejected without schema or row loss')
+    # Trigger an ordinary mid-migration DDL conflict after the additive column
+    # operations on a separate synthetic legacy copy; all DDL must roll back.
+    conflict_original = root / 'conflict-original.sqlite3'
+    # The fixture executable intentionally accepts only a named temp root.
+    conflict_dir = root / 'prime-blood-sqlite-conflict'
+    conflict_dir.mkdir()
+    conflict_copy = conflict_dir / 'malformed-fixture.sqlite3'
+    setup(conflict_original, False)
+    with closing(sqlite3.connect(conflict_original)) as db, db:
+        db.execute('DROP INDEX ix_uploads_md5')
+        db.execute('CREATE TABLE ix_uploads_md5(marker TEXT)')
+        db.execute("INSERT INTO ix_uploads_md5 VALUES('synthetic marker')")
+    baseline = sha(conflict_original)
+    with closing(sqlite3.connect(conflict_original.as_uri()+'?mode=ro', uri=True)) as source, closing(sqlite3.connect(conflict_copy)) as dest:
+        source.backup(dest)
+    with closing(sqlite3.connect(conflict_copy.as_uri()+'?mode=ro', uri=True)) as db:
+        before = list(db.iterdump())
+    r = subprocess.run([str(binary), str(conflict_copy)], capture_output=True, timeout=60)
+    assert r.returncode != 0, 'conflicting schema must fail closed'
+    with closing(sqlite3.connect(conflict_copy.as_uri()+'?mode=ro', uri=True)) as db:
+        assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+        assert list(db.iterdump()) == before, 'failed DDL transaction modified schema or rows'
+    assert sha(conflict_original) == baseline
+    print('conflicting schema: additive DDL rolled back, original unchanged')
