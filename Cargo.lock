@@ -1173,7 +1173,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5860,7 +5860,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear#89d4ed68064b32ac613e23cc599d0f38899ea60a"
+source = "git+https://github.com/anomalyco/tear#1b44e03e74d6a309af7f6e57b474f36e93a07663"
 dependencies = [
  "serde_json",
  "tear-pbt-core",
@@ -5870,7 +5870,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt-core"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear#89d4ed68064b32ac613e23cc599d0f38899ea60a"
+source = "git+https://github.com/anomalyco/tear#1b44e03e74d6a309af7f6e57b474f36e93a07663"
 dependencies = [
  "serde",
  "serde_json",
@@ -5879,7 +5879,7 @@ dependencies = [
 [[package]]
 name = "tear-pbt-macros"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/tear#89d4ed68064b32ac613e23cc599d0f38899ea60a"
+source = "git+https://github.com/anomalyco/tear#1b44e03e74d6a309af7f6e57b474f36e93a07663"
 dependencies = [
  "proc-macro2",
  "quote",
