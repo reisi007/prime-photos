@@ -2,9 +2,12 @@ Package {
     name: "prime_desktop"
     version: "0.1.0"
     entry: "prime_desktop.main"
-    caps: [.Env, .Fs, .Clock, .Scheduler]
+    caps: [.Env, .Fs, .Clock, .Scheduler, .Random, .Stdio]
     ffi: Ffi {}
     deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
+        Dep { name: "prime_sqlite_store", source: .Path { path: "../sqlite_store" }, caps: [.Env, .Clock, .Fs, .Random, .Stdio] },
         Dep { name: "prime_scan", source: .Path { path: "../core" }, caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }

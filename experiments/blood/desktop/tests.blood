@@ -1,7 +1,7 @@
 namespace prime_desktop
 
 test "native headless backup route and settings route" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/photos")?
         std.sys.Fs.write("/photos/a.PNG", b"fixture")?
         let s = initial("/state.json")
@@ -40,7 +40,7 @@ test "native headless backup route and settings route" {
 }
 
 test "one-time selection and pause survive restart without upload claims" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/photos")?
         std.sys.Fs.write("/photos/a.PNG", b"fixture")?
         let s = initial("/state.json")
@@ -63,7 +63,7 @@ test "one-time selection and pause survive restart without upload claims" {
 }
 
 test "invalid state disables changes and unsupported chooser suggests manual entry" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.write("/state.json", b"corrupt")?
         let s = initial("/state.json")
         let cmds = ui.Cmds.new<Msg>()
@@ -78,7 +78,7 @@ test "invalid state disables changes and unsupported chooser suggests manual ent
 }
 
 test "changed persisted state stops this instance from overwriting it" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         let s = initial("/state.json")
         let external = prime_scan.Settings { paused: true }
         assert prime_scan.save_state("/state.json", external).is_ok()
@@ -91,7 +91,7 @@ test "changed persisted state stops this instance from overwriting it" {
 }
 
 test "an empty one-time selection leaves the prior plan unchanged" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/photos")?
         std.sys.Fs.write("/photos/a.PNG", b"fixture")?
         std.sys.Fs.write("/photos/ignore.xmp", b"fixture")?
@@ -108,7 +108,7 @@ test "an empty one-time selection leaves the prior plan unchanged" {
 }
 
 test "subsequent one-time selections append without duplicate paths" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/photos")?
         std.sys.Fs.write("/photos/a.PNG", b"fixture")?
         std.sys.Fs.write("/photos/b.PNG", b"fixture")?
@@ -126,7 +126,7 @@ test "subsequent one-time selections append without duplicate paths" {
 }
 
 test "target options edit cancel and commit are distinct" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/photos")?
         std.sys.Fs.write("/photos/a.PNG", b"fixture")?
         let s = initial("/state.json")
@@ -151,7 +151,7 @@ test "target options edit cancel and commit are distinct" {
     }
 }
 test "missing source is independent of pause and refresh clears it on return" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         let settings = prime_scan.Settings { paused: true }
         assert prime_scan.add_target(mut settings, "/missing")
         assert prime_scan.save_state("/state.json", settings).is_ok()
@@ -172,7 +172,7 @@ test "missing source is independent of pause and refresh clears it on return" {
     }
 }
 test "reveal uses configured target and reports unsupported host" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/photos")?
         let s = initial("/state.json")
         let cmds = ui.Cmds.new<Msg>()
@@ -189,7 +189,7 @@ test "reveal uses configured target and reports unsupported host" {
 }
 
 test "watch start is explicit and requires an enabled target" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/approved")?
         let s = initial("/state.json")
         let cmds = ui.Cmds.new<Msg>()
@@ -280,7 +280,7 @@ test "desktop instance lock excludes a second launch and allows reopening after 
 }
 
 test "native TOML preview has no scan reveal watch or save controls" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.write("/config-copy.toml", b"paused=true\nfuture_setting='untouched'\n")?
         std.sys.Fs.write("/folders-copy.toml", b"[[folders]]\npath='/synthetic/nonexistent'\n")?
         let .Ok(s) = prime_scan.load_import_preview("/config-copy.toml","/folders-copy.toml") else { assert false; return }
@@ -301,7 +301,7 @@ test "native TOML preview has no scan reveal watch or save controls" {
 }
 
 test "manual local preparation is explicit, paused, idempotent and journal history survives selection clear" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/photos")?
         std.sys.Fs.write("/photos/one.png",b"synthetic one")?
         std.sys.Fs.write("/photos/two.png",b"synthetic two")?
@@ -392,7 +392,7 @@ test "native worker prepares explicit manual selection without starting watcher"
 }
 
 test "clear and identical reselect cannot resume cancelled manual work" {
-    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
         std.sys.Fs.make_dir_all("/photos")?
         std.sys.Fs.write("/photos/one.png",b"one")?
         std.sys.Fs.write("/photos/two.png",b"two")?
@@ -419,5 +419,44 @@ test "clear and identical reselect cannot resume cancelled manual work" {
         c.with_mutex(|mut x| { x.manual_request = s.manual_request.clone() })
         assert manual_step(c,"/journal.json") && manual_step(c,"/journal.json")
         assert read_journal_view("/journal.json").total == 2
+    }
+}
+
+test "normal isolated desktop stores selection in SQLite and JSON only config" {
+    provide { std.sys.MemFs,std.sys.Clock.Live,std.sys.Random.Live,ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/photos")?
+        std.sys.Fs.write("/photos/one.png",b"one")?
+        let s = initial_local("/state.json","/dedup.sqlite3")
+        let cmds=ui.Cmds.new<Msg>()
+        s.draft="/photos/one.png"
+        update(mut s,.PlanDraft,mut cmds)
+        assert s.settings.one_time == ["/photos/one.png"]
+        let .Ok(conf)=move prime_scan.load_state("/state.json") else { assert false; return }
+        assert conf.one_time.is_empty()
+        let reopened=initial_local("/state.json","/dedup.sqlite3")
+        assert reopened.settings.one_time == ["/photos/one.png"]
+        update(mut reopened,.ToggleLanguage,mut cmds)
+        assert reopened.settings.one_time.len()==1
+        update(mut reopened,.ClearQueue,mut cmds)
+        assert initial_local("/state.json","/dedup.sqlite3").settings.one_time.is_empty()
+        assert std.sys.Fs.read_text("/photos/one.png")? == "one"
+    }
+}
+test "explicit legacy JSON queue adoption is idempotent and never replaces differing SQLite queue" {
+    provide { std.sys.MemFs,std.sys.Clock.Live,std.sys.Random.Live } {
+        let legacy=prime_scan.Settings { one_time:["/synthetic/a.jpg"] }
+        assert prime_scan.save_state("/state.json",legacy).is_ok()
+        assert !initial_local("/state.json","/dedup.sqlite3").writable
+        assert adopt_json_queue("/state.json","/dedup.sqlite3")==0
+        assert adopt_json_queue("/state.json","/dedup.sqlite3")==0
+        let reopened=initial_local("/state.json","/dedup.sqlite3")
+        assert reopened.writable && reopened.settings.one_time==legacy.one_time
+        let conflicting=prime_scan.Settings { one_time:["/synthetic/other.jpg"] }
+        assert prime_scan.save_state("/state.json",conflicting).is_ok()
+        assert adopt_json_queue("/state.json","/dedup.sqlite3")==4
+        let .Ok(conf)=move prime_scan.load_state("/state.json") else { assert false; return }
+        assert conf==conflicting
+        let .Ok(q)=move prime_sqlite_store.open_local_queue("/dedup.sqlite3") else { assert false; return }
+        assert q.paths==legacy.one_time
     }
 }

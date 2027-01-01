@@ -1,0 +1,148 @@
+namespace prime_sqlite_store
+
+pub const LOCAL_QUEUE_LIMIT: u64 = 10000
+@derive(Eq)
+pub struct LocalQueue {
+    pub paths: Vec<str> = []
+    pub recorded_history: i64 = 0
+    pub recorded_watermarks: i64 = 0
+}
+@derive(Copy, Eq)
+pub enum LocalQueueError { Invalid, Conflict, Unavailable }
+fn valid_local_paths(paths: Vec<str>) -> bool {
+    if paths.len() > LOCAL_QUEUE_LIMIT { return false }
+    let seen = Set.new<str>()
+    for path in paths {
+        if path.is_empty() || path.len() > 4096 || !std.path.is_abs_in(std.path.host_flavor(),path) || !seen.insert(path.clone()) { return false }
+        if std.text.find_byte_in(path,0,path.len(),0u8) < path.len() { return false }
+    }
+    true
+}
+// Rust stores a selected file or a common parent, not a display-only label.
+// If roots differ, preserve Rust's empty-path fallback.
+fn queue_display(paths: Vec<str>) -> str {
+    if paths.is_empty() { return "" }
+    if paths.len() == 1 { return paths[0].clone() }
+    let flavor = std.path.host_flavor()
+    let .Some(first_parent) = std.path.parent_view_in(flavor,paths[0]) else { return "" }
+    let common = first_parent.to_owned()
+    for i in 1..paths.len() {
+        let .Some(parent) = std.path.parent_view_in(flavor,paths[i]) else { return "" }
+        let ancestor = parent.to_owned()
+        loop {
+            if ancestor == common { break }
+            let .Some(next) = std.path.parent_view_in(flavor,ancestor) else {
+                let .Some(shorter) = std.path.parent_view_in(flavor,common) else { return "" }
+                if shorter == common { return "" }
+                common = shorter.to_owned()
+                ancestor = parent.to_owned()
+                continue
+            }
+            if next == ancestor {
+                let .Some(shorter) = std.path.parent_view_in(flavor,common) else { return "" }
+                if shorter == common { return "" }
+                common = shorter.to_owned()
+                ancestor = parent.to_owned()
+            } else { ancestor = next.to_owned() }
+        }
+    }
+    common
+}
+fn local_paths(rows: Vec<QueueRow>) -> Vec<str> fails { sql.Error } {
+    if rows.len() > LOCAL_QUEUE_LIMIT { fail sql.Error.Usage }
+    let paths = Vec.new<str>()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.position < 0 || (i > 0 && row.position <= rows[i-1].position) || row.display_path.len() > 4096 { fail sql.Error.Usage }
+        paths.push(row.path.clone())
+    }
+    if !valid_local_paths(paths) { fail sql.Error.Usage }
+    paths
+}
+fn load_local_queue() -> LocalQueue needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT position, display_path, path FROM one_time_queue ORDER BY position ASC LIMIT 10001".query_as<QueueRow>()?
+    LocalQueue { paths: local_paths(rows)?, recorded_history: sql"SELECT count(*) FROM uploads".scalar<i64>()?, recorded_watermarks: sql"SELECT count(*) FROM folder_scan".scalar<i64>()? }
+}
+
+fn ordinary_or_missing(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return true
+        std.sys.IoError { .. } => return false
+    }
+    st.kind == .File
+}
+fn safe_local_db(path: str) -> bool needs { std.sys.Fs } {
+    let .Some(folder) = std.path.parent_view_in(std.path.host_flavor(),path) else { return false }
+    let st = std.sys.Fs.lstat(folder) catch { std.sys.IoError { .. } => return false }
+    st.kind == .Dir && ordinary_or_missing(path) &&
+        ordinary_or_missing("${path}-journal") && ordinary_or_missing("${path}-wal") && ordinary_or_missing("${path}-shm")
+}
+// Only the app's isolated experiment DB path; no lookup of any existing profile.
+pub fn open_local_queue(path: str) -> Result<LocalQueue,LocalQueueError> needs { std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    if !safe_local_db(path) { return .Err(.Unavailable) }
+    let result = try { provide { sql.sqlite.Open(path,.{}) } {
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+        ensure_schema()?
+        load_local_queue()?
+    } }
+    match move result { .Ok(value) => .Ok(move value), .Err(_) => .Err(.Unavailable) }
+}
+pub fn replace_local_queue(path: str, expected: Vec<str>, replacement: Vec<str>) -> Result<LocalQueue,LocalQueueError> needs { std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    if !valid_local_paths(expected) || !valid_local_paths(replacement) { return .Err(.Invalid) }
+    if !safe_local_db(path) { return .Err(.Unavailable) }
+    let result = try { provide { sql.sqlite.Open(path,.{}) } {
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+        sql.tx_write(|mut tx: sql.Tx| -> Result<LocalQueue,LocalQueueError> {
+            let rows = tx.query_as<QueueRow>(sql"SELECT position,display_path,path FROM one_time_queue ORDER BY position ASC LIMIT 10001")?
+            if local_paths(rows)? != expected { return .Err(.Conflict) }
+            // Avoid rewriting existing rows/display_path for identical lists.
+            if expected != replacement {
+                let _ = tx.exec(sql"DELETE FROM one_time_queue")?
+                let display = queue_display(replacement.clone())
+                for i in 0..replacement.len() {
+                    let position = i.to_i64()
+                    let source = replacement[i]
+                    let _ = tx.exec(sql"INSERT INTO one_time_queue(position,display_path,path) VALUES($position,$display,$source)")?
+                }
+            }
+            let history = tx.query_as<CountRow>(sql"SELECT count(*) AS total FROM uploads")?
+            let scans = tx.query_as<CountRow>(sql"SELECT count(*) AS total FROM folder_scan")?
+            if history.len()!=1 || scans.len()!=1 { fail sql.Error.Usage }
+            .Ok(LocalQueue { paths:replacement.clone(),recorded_history:history[0].total,recorded_watermarks:scans[0].total })
+        })?
+    } }
+    match move result { .Ok(value) => move value, .Err(_) => .Err(.Unavailable) }
+}
+@derive(Copy, sql.Row)
+struct CountRow { total: i64 }
+
+test "isolated authoritative SQLite queue preserves historical rows and refuses stale replacement" {
+    provide { std.sys.SystemFs,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live } {
+        let temp = std.r#test.TempDir.with_prefix("prime_local_queue")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("dedup.sqlite3")?
+        let .Ok(empty) = move open_local_queue(path) else { assert false; return }
+        assert empty.paths.is_empty() && empty.recorded_history == 0
+        provide { sql.sqlite.Open(path,.{}) } {
+            sql.exec_script("INSERT INTO uploads(path,md5,size,mtime,uploaded_at) VALUES('/synthetic/history.jpg','fixture',10,11,'2000-01-01'); INSERT INTO folder_scan VALUES('/synthetic',11,'2000-01-01');")?
+        }
+        let expected: Vec<str> = ["/synthetic/a.jpg","/synthetic/b.jpg"]
+        let .Ok(saved) = move replace_local_queue(path,[],expected) else { assert false; return }
+        assert saved.paths == expected && saved.recorded_history == 1 && saved.recorded_watermarks == 1
+        provide { sql.sqlite.Open(path,.{}) } {
+            let rows = read_queue()?
+            assert rows[0].display_path == "/synthetic" && rows[1].display_path == "/synthetic"
+        }
+        assert replace_local_queue(path,[],["/synthetic/other.jpg"]) is .Err(.Conflict)
+        let .Ok(reopened) = move open_local_queue(path) else { assert false; return }
+        assert reopened.paths == expected && reopened.recorded_history == 1
+        let .Ok(cleared) = move replace_local_queue(path,expected,[]) else { assert false; return }
+        assert cleared.paths.is_empty() && cleared.recorded_history == 1 && cleared.recorded_watermarks == 1
+    }
+}
+
+test "queue display path is compatible with Rust resume" {
+    assert queue_display(["/synthetic/a.jpg"]) == "/synthetic/a.jpg"
+    assert queue_display(["/synthetic/one/a.jpg","/synthetic/two/b.jpg"]) == "/synthetic"
+    assert queue_display(["/synthetic/a.jpg","/elsewhere/b.jpg"]) == "/"
+}

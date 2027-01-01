@@ -1,0 +1,82 @@
+namespace prime_sqlite_store
+
+@derive(sql.Row)
+pub struct Column {
+    pub name: str
+    @sql.Row(column: "type") pub kind: str
+    @sql.Row(column: "notnull") pub nonnull: i64
+    pub pk: i64
+    pub dflt_value: Option<str>
+}
+@derive(sql.Row)
+pub struct IndexColumn {
+    pub seqno: i64
+    pub cid: i64
+    pub name: str
+}
+
+fn has_column(columns: Vec<Column>, name: str) -> bool {
+    for column in columns { if column.name == name { return true } }
+    false
+}
+
+fn matches_column(columns: Vec<Column>, name: str, kind: str, nonnull: i64, pk: i64, dflt: Option<str>) -> bool {
+    for c in columns {
+        if c.name == name { return c.kind == kind && c.nonnull == nonnull && c.pk == pk && c.dflt_value == dflt }
+    }
+    false
+}
+fn uploads_valid(columns: Vec<Column>, allow_legacy: bool) -> bool {
+    let has_origin = has_column(columns,"origin")
+    let has_node = has_column(columns,"node_id")
+    let expected: u64 = 5 + (if has_origin { 1 } else { 0 }) + (if has_node { 1 } else { 0 })
+    columns.len() == expected && (allow_legacy || (has_origin && has_node)) &&
+    matches_column(columns,"path","TEXT",0,1,.None) &&
+    matches_column(columns,"md5","TEXT",1,0,.None) &&
+    matches_column(columns,"size","INTEGER",1,0,.None) &&
+    matches_column(columns,"mtime","INTEGER",1,0,.None) &&
+    matches_column(columns,"uploaded_at","TEXT",1,0,.None) &&
+    (!has_origin || matches_column(columns,"origin","TEXT",1,0,.Some("'uploaded'"))) &&
+    (!has_node || matches_column(columns,"node_id","TEXT",0,0,.None))
+}
+fn scan_valid(columns: Vec<Column>) -> bool {
+    columns.len() == 3 && matches_column(columns,"path","TEXT",0,1,.None) &&
+    matches_column(columns,"max_mtime","INTEGER",1,0,.None) &&
+    matches_column(columns,"scanned_at","TEXT",1,0,.None)
+}
+fn queue_valid(columns: Vec<Column>) -> bool {
+    columns.len() == 3 && matches_column(columns,"position","INTEGER",0,1,.None) &&
+    matches_column(columns,"display_path","TEXT",1,0,.None) &&
+    matches_column(columns,"path","TEXT",1,0,.None)
+}
+
+// Additive schema changes on synthetic or explicitly backed-up copies only.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS uploads(path TEXT PRIMARY KEY, md5 TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, uploaded_at TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'uploaded', node_id TEXT)")?
+        let columns = tx.query_as<Column>(sql"PRAGMA table_info(uploads)")?
+        if !uploads_valid(columns,true) { fail sql.Error.Usage }
+        if !has_column(columns, "origin") { let _ = tx.exec(sql"ALTER TABLE uploads ADD COLUMN origin TEXT NOT NULL DEFAULT 'uploaded'")? }
+        if !has_column(columns, "node_id") { let _ = tx.exec(sql"ALTER TABLE uploads ADD COLUMN node_id TEXT")? }
+        let _ = tx.exec(sql"CREATE INDEX IF NOT EXISTS ix_uploads_md5 ON uploads(md5)")?
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS folder_scan(path TEXT PRIMARY KEY, max_mtime INTEGER NOT NULL, scanned_at TEXT NOT NULL)")?
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS one_time_queue(position INTEGER PRIMARY KEY, display_path TEXT NOT NULL, path TEXT NOT NULL)")?
+        if !uploads_valid(tx.query_as<Column>(sql"PRAGMA table_info(uploads)")?,false) ||
+            !scan_valid(tx.query_as<Column>(sql"PRAGMA table_info(folder_scan)")?) ||
+            !queue_valid(tx.query_as<Column>(sql"PRAGMA table_info(one_time_queue)")?) { fail sql.Error.Usage }
+        let index = tx.query_as<IndexColumn>(sql"PRAGMA index_info(ix_uploads_md5)")?
+        if index.len()!=1 || index[0].seqno!=0 || index[0].cid!=1 || index[0].name!="md5" { fail sql.Error.Usage }
+
+    })?
+}
+
+@derive(sql.Row)
+pub struct QueueRow {
+    pub position: i64
+    pub display_path: str
+    pub path: str
+}
+
+pub fn read_queue() -> Vec<QueueRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT position, display_path, path FROM one_time_queue ORDER BY position ASC".query_as<QueueRow>()?
+}

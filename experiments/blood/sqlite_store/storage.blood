@@ -1,4 +1,4 @@
-namespace prime_sqlite_fixture
+namespace prime_sqlite_store
 
 @derive(Copy, Eq)
 pub enum RecordedOrigin { Uploaded, ContentSkip }

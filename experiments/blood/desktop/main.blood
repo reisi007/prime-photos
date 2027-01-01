@@ -53,6 +53,9 @@ struct State {
     manual_request: ManualRequest = ManualRequest {}
     journal: JournalView = JournalView {}
     journal_details: bool = false
+    sqlite_path: str = ""
+    sqlite_history: i64 = 0
+    sqlite_watermarks: i64 = 0
 }
 
 fn tr(s: State, de: str, en: str) -> str {
@@ -184,6 +187,7 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
     }
     if !s.journal.readable { v.text("journal-error",tr(s,"Journal nicht lesbar – keine neue Vorbereitung","Journal unreadable – no new preparation"),muted) }
     else { v.text("journal-summary","${tr(s,"Journal","Journal")}: ${s.journal.total} · ${tr(s,"Ausstehend","Pending")} ${s.journal.pending} · ${tr(s,"Zu prüfen","Needs attention")} ${s.journal.attention}",muted) }
+    if !s.sqlite_path.is_empty() { v.text("sqlite-history", "${s.sqlite_history} ${tr(s,"historische Indexeinträge","historical index rows")} · ${s.sqlite_watermarks} ${tr(s,"gespeicherte Scan-Marken","saved scan watermarks")}",muted) }
     if s.manual_request.id != 0 {
         let m = s.watch_report.manual
         if m.id != s.manual_request.id || !m.done { v.text("manual-status",tr(s,"Auswahl wartet / wird lokal vorbereitet","Selection queued / preparing locally"),muted) }
@@ -240,13 +244,34 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-fn commit(mut s: State, updated: prime_scan.Settings) needs { std.sys.Fs } {
+fn commit(mut s: State, updated: prime_scan.Settings) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !s.writable { return }
     // An already-visible external change must not be overwritten. This is
     // an optimistic check, not a substitute for OS single-instance locking.
     let .Ok(current) = prime_scan.load_state(s.state_path) else {
         s.writable = false
         s.status = tr(s, "Zustand nicht mehr lesbar – bitte neu starten", "State no longer readable – restart")
+        return
+    }
+    if !s.sqlite_path.is_empty() {
+        if current != config_projection(s.settings) {
+            s.writable=false; s.status=tr(s,"Zustand wurde extern geändert – bitte neu starten","State changed externally – restart"); return
+        }
+        if s.settings.one_time != updated.one_time {
+            if config_projection(updated) != current { s.writable=false; return }
+            let result = prime_sqlite_store.replace_local_queue(s.sqlite_path,s.settings.one_time,updated.one_time)
+            if move result is .Ok(q) {
+                if s.manual_request.id != 0 { s.manual_request.cancelled = true }
+                s.settings.one_time = q.paths.clone()
+                s.sqlite_history = q.recorded_history
+                s.sqlite_watermarks = q.recorded_watermarks
+                s.status=tr(s,"Auswahl in SQLite gespeichert","Selection saved in SQLite")
+            } else { s.writable=false; s.status=tr(s,"SQLite-Auswahl unverändert; bitte neu starten","SQLite selection not changed; restart") }
+            return
+        }
+        if prime_scan.save_state(s.state_path,config_projection(updated)).is_ok() {
+            s.settings=updated.clone(); refresh_sources(mut s); s.status=tr(s,"Gespeichert","Saved")
+        } else { s.status=tr(s,"Speichern fehlgeschlagen","Save failed") }
         return
     }
     if current != s.settings {
@@ -279,7 +304,7 @@ fn choose(mut s: State, multiple: bool) -> Option<Vec<str>> needs { ui.desktop.H
     } }
 }
 
-fn queue_paths(mut s: State, paths: Vec<str>) needs { std.sys.Fs } {
+fn queue_paths(mut s: State, paths: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !s.writable || s.settings.paused { return }
     let .Some(plan) = prime_scan.plan_one_time(paths) else {
         s.status = tr(s, "Auswahl nicht vollständig lesbar oder zu groß", "Selection unreadable or too large")
@@ -301,7 +326,7 @@ fn queue_paths(mut s: State, paths: Vec<str>) needs { std.sys.Fs } {
     commit(mut s, changed)
 }
 
-fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Fs, ui.desktop.Host } {
+fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, ui.desktop.Host } {
     match move msg {
         .Navigate(page) => s.page = page
         .Draft(path) => s.draft = move path
@@ -414,7 +439,43 @@ fn initial(path: str) -> State needs { std.sys.Fs } {
     }
 }
 
-fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+fn config_projection(s: prime_scan.Settings) -> prime_scan.Settings {
+    let x = s.clone()
+    x.one_time.clear()
+    x
+}
+fn initial_local(state_path: str, db_path: str) -> State needs { std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    let s = initial(state_path)
+    s.sqlite_path = db_path.clone()
+    if !s.writable { return s }
+    if !s.settings.one_time.is_empty() {
+        s.writable = false
+        s.status = tr(s,"Alte JSON-Auswahl vorhanden. Erst --adopt-json-queue ausführen.","Legacy JSON selection exists. Run --adopt-json-queue first.")
+        return s
+    }
+    let .Ok(q) = move prime_sqlite_store.open_local_queue(db_path) else {
+        s.writable=false; s.status=tr(s,"SQLite-Zustand nicht verfügbar; keine Änderungen","SQLite state unavailable; no changes"); return s
+    }
+    for path in q.paths { if !prime_scan.valid_source(path) || !prime_scan.supported_photo(path) { s.writable=false; s.status=tr(s,"SQLite-Auswahl enthält derzeit nicht unterstützte Dateien; unverändert","SQLite selection contains currently unsupported files; unchanged"); return s } }
+    s.settings.one_time = q.paths.clone()
+    s.sqlite_history = q.recorded_history
+    s.sqlite_watermarks = q.recorded_watermarks
+    s
+}
+fn adopt_json_queue(state_path: str,db_path: str) -> u8 needs { std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    let .Ok(settings) = move prime_scan.load_state(state_path) else { return 1u8 }
+    if settings.one_time.is_empty() { return 0u8 }
+    let .Ok(q) = move prime_sqlite_store.open_local_queue(db_path) else { return 1u8 }
+    if !q.paths.is_empty() && q.paths != settings.one_time { return 4u8 }
+    if q.paths.is_empty() {
+        if prime_sqlite_store.replace_local_queue(db_path,q.paths,settings.one_time).is_err() { return 1u8 }
+    }
+    let .Ok(current) = move prime_scan.load_state(state_path) else { return 1u8 }
+    if current != settings { return 4u8 }
+    if prime_scan.save_state(state_path,config_projection(settings)).is_ok() { 0u8 } else { 1u8 }
+}
+
+fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     if std.tasks.Tasks.carrier_limit() < 2 { return ui.app.run("Prime Photos — Blood Experimental",900.0,760.0,move s,draw,|mut s,move msg,mut cmds| update(mut s,move msg,mut cmds)) }
     let c = std.sync.Shared.new_mutex(WatchControl { settings: s.settings.clone() })
     defer c.release_mutex()
@@ -453,18 +514,22 @@ fn run_watching_ui(move s: State, journal_path: str) -> u8 needs { std.os.Libc, 
     }
 }
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
-    provide { std.os.Libc, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.os.Libc, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "--preview-import" { return run_import_preview(args[1],args[2]) }
         if args.len() > 1 { return 1 }
         let .Some(base) = std.sys.state_dir() else { return 1 }
         let dir = std.path.join_in(std.path.host_flavor(),base,"prime-photos-blood-experiment")
         std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return 1 }
+        if !source_available(dir) { return 1u8 }
         let instance_path = std.path.join_in(std.path.host_flavor(),dir,"desktop-instance")
         let acquired = std.sys.Fs.try_lock_path(instance_path,.Exclusive) catch { std.sys.IoError { .. } => return 1 }
         let .Some(instance) = move acquired else { return 3u8 }
         defer std.sys.Fs.Lock.release(move instance)
-        let s = initial(std.path.join_in(std.path.host_flavor(),dir,"state.json"))
+        let state_path = std.path.join_in(std.path.host_flavor(),dir,"state.json")
+        let db_path = std.path.join_in(std.path.host_flavor(),dir,"dedup.sqlite3")
+        if args.len()==1 && args[0]=="--adopt-json-queue" { return adopt_json_queue(state_path,db_path) }
+        let s = initial_local(state_path,db_path)
         if args.len() == 1 { s.draft = args[0].clone() }
         run_watching_ui(move s,std.path.join_in(std.path.host_flavor(),dir,"journal.json"))
     }

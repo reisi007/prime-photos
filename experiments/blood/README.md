@@ -322,3 +322,21 @@ can finish before a subsequent stop/selection change takes effect.
 
 Verified Linux: frozen check, 0 lint findings, 50/50 native tests and CLI PNG smoke.
 No actual platform window was opened.
+
+### Isolated desktop SQLite queue
+
+The experimental desktop now stores its ordered one-time selection in the
+isolated experiment's `dedup.sqlite3`; its JSON file holds settings but no
+duplicate queue. The original Rust tables `uploads`, `folder_scan` and
+`one_time_queue` keep their SQLite format. Existing historical records are
+not converted into new upload successes. The application does not open the
+live Rust profile or sync credentials.
+
+For an older **experiment** profile with a JSON selection, close the
+experiment, back up its files together and run the experimental executable
+with `--adopt-json-queue`. The selection is copied into SQLite before JSON is
+cleared; a restart after interruption recognizes an already identical queue.
+A differing existing SQLite selection is not overwritten (exit 4); unreadable
+state returns 1. Normal startup refuses an unadopted selection. For local
+migration tests use a consistent SQLite backup copy, not a live database or
+an arbitrary symlink. No production migration is performed here.
