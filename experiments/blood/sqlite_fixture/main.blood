@@ -1,0 +1,73 @@
+namespace prime_sqlite_fixture
+
+@derive(sql.Row)
+pub struct Column { pub name: str }
+
+fn has_column(columns: Vec<Column>, name: str) -> bool {
+    for column in columns { if column.name == name { return true } }
+    false
+}
+
+// Additive schema changes on synthetic or explicitly backed-up copies only.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS uploads(path TEXT PRIMARY KEY, md5 TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, uploaded_at TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'uploaded', node_id TEXT)")?
+        let columns = tx.query_as<Column>(sql"PRAGMA table_info(uploads)")?
+        if !has_column(columns, "path") || !has_column(columns, "md5") || !has_column(columns, "size") || !has_column(columns, "mtime") || !has_column(columns, "uploaded_at") { fail sql.Error.Usage }
+        if !has_column(columns, "origin") { let _ = tx.exec(sql"ALTER TABLE uploads ADD COLUMN origin TEXT NOT NULL DEFAULT 'uploaded'")? }
+        if !has_column(columns, "node_id") { let _ = tx.exec(sql"ALTER TABLE uploads ADD COLUMN node_id TEXT")? }
+        let _ = tx.exec(sql"CREATE INDEX IF NOT EXISTS ix_uploads_md5 ON uploads(md5)")?
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS folder_scan(path TEXT PRIMARY KEY, max_mtime INTEGER NOT NULL, scanned_at TEXT NOT NULL)")?
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS one_time_queue(position INTEGER PRIMARY KEY, display_path TEXT NOT NULL, path TEXT NOT NULL)")?
+    })?
+}
+
+@derive(sql.Row)
+pub struct QueueRow {
+    pub position: i64
+    pub display_path: str
+    pub path: str
+}
+
+pub fn read_queue() -> Vec<QueueRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT position, display_path, path FROM one_time_queue ORDER BY position ASC".query_as<QueueRow>()?
+}
+
+fn fixture_check() needs { sql.Db } fails { sql.Error } {
+    let marker = sql"SELECT count(*) FROM sqlite_schema WHERE name='prime_fixture_marker' AND type='table'".scalar<i64>()?
+    if marker != 1 { fail sql.Error.Usage }
+    ensure_schema()?
+    let rows = read_queue()?
+    assert rows.len() == 2
+    assert rows[0].position == 0 && rows[0].path == "/synthetic/a.jpg"
+    assert rows[1].position == 1 && rows[1].path == "/synthetic/b.jpg"
+    let before = sql"SELECT count(*) FROM uploads".scalar<i64>()?
+    assert before == 2
+    let entry = "/synthetic/new.jpg"
+    let digest = "synthetic-digest"
+    let stamp = "2027-01-01T00:00:00+00:00"
+    let _ = sql"INSERT INTO uploads(path,md5,size,mtime,uploaded_at,origin,node_id) VALUES($entry,$digest,10,42,$stamp,'uploaded',NULL)".exec()?
+    let rolled = try sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        let _ = tx.exec(sql"DELETE FROM one_time_queue")?
+        fail sql.Error.Usage
+    })
+    assert rolled.is_err()
+    assert read_queue()?.len() == 2
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let path = args[0]
+    let .Some(leaf) = std.path.file_name_view_in(std.path.host_flavor(),path) else { return 2 }
+    if leaf != "current-fixture.sqlite3" && leaf != "legacy-fixture.sqlite3" && leaf != "malformed-fixture.sqlite3" { return 2 }
+    let .Some(parent) = std.path.parent_view_in(std.path.host_flavor(),path) else { return 2 }
+    let .Some(folder) = std.path.file_name_view_in(std.path.host_flavor(),parent) else { return 2 }
+    if !folder.starts_with("prime-blood-sqlite-") { return 2 }
+    if std.sys.Fs.lstat(path)?.kind != .File { return 2 }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+        fixture_check()?
+    }
+    0
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "prime_sqlite_fixture"
+    version: "0.1.0"
+    entry: "prime_sqlite_fixture.main"
+    caps: [.Env, .Clock, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

@@ -224,3 +224,35 @@ window, or change any production app settings. The existing Rust profile is
 untouched. Actual Linux native tests: 39/39; full binary smoke while a second
 process held the synthetic state-dir lock exited 3 without creating state or
 journal files. macOS/Windows real platform behavior still requires local testing.
+
+## Existing Prime Photos data format: SQLite compatibility proof
+
+The production Rust application is actively used. Existing local state must
+remain compatible: dedup.sqlite3 contains upload history, scan watermarks and
+ordered one-time queue; config.toml and folders.toml retain settings. Existing
+credentials remain in the OS secure store. No profile is opened or changed by
+this experiment, and no existing authentication protocol is implemented here.
+
+The separate prime_sqlite_fixture package pins official Blood 0.0.30 sql.sqlite
+and bsqlite (native Blood SQL implementation, no network/FFI). Its executable
+has no profile lookup; the smoke script constructs only temporary synthetic
+current/legacy SQLite databases using standard Python sqlite3, creates safe
+SQLite backup copies, and compares all rows, order, schema, index, rollback and
+integrity after the Blood adapter operates on the copies. The original fixture
+hashes remain unchanged. A missing required old column is rejected without
+schema or row changes. The test only demonstrates the represented schemas;
+not all SQLite features or all real profile versions are proven. The fixture
+is not an active app database or migration command.
+
+On the pinned toolchain from this directory:
+
+    blood --frozen build prime_sqlite_fixture.main -o target/prime-sqlite-fixture
+    python3 sqlite_fixture_smoke.py target/prime-sqlite-fixture
+
+All three cross-engine cases passed on Linux, including exact preservation of
+legacy/current rows and ordered queue, transactional rollback, and failure on
+malformed legacy. Keep the existing format instead of converting to JSON; any
+future one-time migration must use a consistent backup/copy, original app
+stopped, verified integrity and rollback before an explicit cutover. No drops
+or destructive repair; do not treat successful fixture results as permission
+to operate on a real profile or reuse authentication secrets.
