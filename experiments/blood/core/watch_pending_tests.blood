@@ -108,3 +108,24 @@ test "root deletion invalidates the native binding until reattachment" {
         assert acknowledge_watch(mut state,restored,true)
     }
 }
+
+test "mixed native watch uses selected photo portion only" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mixed")?
+        std.sys.Fs.make_dir_all("/video")?
+        std.sys.Fs.write("/mixed/a.jpg",b"photo")?
+        std.sys.Fs.write("/mixed/b.mp4",b"video")?
+        let settings=Settings {}
+        assert add_target(mut settings,"/mixed")
+        assert add_target(mut settings,"/video")
+        settings.targets[0].content_filter="photosandvideo"
+        settings.targets[1].content_filter="videos"
+        let state=configured_watch(settings)
+        assert state.roots.len()==1 && state.roots[0].path=="/mixed"
+        bind_watch(mut state,0,.Some(7),true)
+        let .Some(work)=peek_watch_work(state,settings,0) else {assert false;return}
+        assert work.complete && work.paths==["/mixed/a.jpg"]
+        assert acknowledge_watch(mut state,work,true)
+        assert !note_watch_event(mut state,"/video/other.jpg",.Create)
+    }
+}

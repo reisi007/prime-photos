@@ -84,7 +84,7 @@ fn source_available(path: str) -> bool needs { std.sys.Fs } {
 fn refresh_sources(mut s: State) needs { std.sys.Fs } {
     s.missing.clear()
     for target in s.settings.targets {
-        if target.content_filter == "photos" && !source_available(target.path) { s.missing.push(target.path.clone()) }
+        if prime_scan.target_includes_photos(target.content_filter) && !source_available(target.path) { s.missing.push(target.path.clone()) }
     }
 }
 fn is_missing(s: State, path: str) -> bool {
@@ -180,7 +180,8 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
             let target = s.settings.targets[i]
             v.col("target${i}", ui.Box { gap: 4.0 }) { mut v =>
                 v.text("path", target.path, ui.StyleId.none())
-                if target.content_filter != "photos" { v.text("unsupported",tr(s,"Video-Ziel: noch nicht unterstützt","Video target: not yet supported"),muted) }
+                if target.content_filter == "videos" { v.text("unsupported",tr(s,"Video-Ziel: noch nicht unterstützt","Video target: not yet supported"),muted) }
+                if target.content_filter == "photosandvideo" { v.text("mixed",tr(s,"Fotos lokal vorbereiten · Videos nicht verfügbar","Prepare photos locally · videos unavailable"),muted) }
                 if is_missing(s, target.path) { v.text("missing", tr(s, "Ordner nicht gefunden", "Folder not found"), ui.StyleId.none()) }
                 v.row("row", ui.Box { gap: 6.0 }) { mut v =>
                     if s.writable && s.edit_index.is_none() {
@@ -190,8 +191,8 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
                         if target.content_filter == "photos" { v.button("edit", tr(s, "Optionen", "Options"), .Edit(i)) }
                         v.button("remove", tr(s, "Entfernen", "Remove"), .Remove(i))
                     }
-                    if target.content_filter == "photos" && target.enabled && !s.settings.paused && !is_missing(s, target.path) { v.button("scan", tr(s, "Jetzt scannen", "Scan now"), .Scan(i)) }
-                    if target.content_filter == "photos" && !is_missing(s, target.path) { v.button("reveal", tr(s, "Ordner anzeigen", "Show folder"), .Reveal(i)) }
+                    if prime_scan.target_includes_photos(target.content_filter) && target.enabled && !s.settings.paused && !is_missing(s, target.path) { v.button("scan", tr(s, "Jetzt scannen", "Scan now"), .Scan(i)) }
+                    if prime_scan.target_includes_photos(target.content_filter) && !is_missing(s, target.path) { v.button("reveal", tr(s, "Ordner anzeigen", "Show folder"), .Reveal(i)) }
                 }
             }
         }
@@ -404,7 +405,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         .PlanDraft => { let paths: Vec<str> = [s.draft.clone()]; queue_paths(mut s, paths) }
         .Scan(i) => {
             refresh_sources(mut s)
-            if i < s.settings.targets.len() && s.settings.targets[i].content_filter == "photos" && s.settings.targets[i].enabled && !s.settings.paused && !is_missing(s, s.settings.targets[i].path) {
+            if i < s.settings.targets.len() && prime_scan.target_includes_photos(s.settings.targets[i].content_filter) && s.settings.targets[i].enabled && !s.settings.paused && !is_missing(s, s.settings.targets[i].path) {
                 let path = s.settings.targets[i].path.clone()
                 s.report = prime_scan.scan(path)
                 s.scanned_root = move path

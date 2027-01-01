@@ -32,6 +32,11 @@ pub struct Settings {
 @derive(Copy, Eq)
 pub enum StateError { Unreadable, Invalid, TooLarge, WriteFailed }
 
+// The working scanner is photo-only, including the photo portion of a mixed target.
+pub fn target_includes_photos(filter: str) -> bool {
+    filter == "photos" || filter == "photosandvideo"
+}
+
 pub fn valid_source(path: str) -> bool {
     path.len() > 0 && path.len() <= 4096 && std.path.is_abs_in(std.path.host_flavor(), path)
 }
@@ -154,7 +159,7 @@ pub fn scan_targets(s: Settings) -> Scan needs { std.sys.Fs } {
     if s.paused { return report }
     let seen = Set.new<str>()
     for target in s.targets {
-        if !target.enabled || target.content_filter != "photos" { continue }
+        if !target.enabled || !target_includes_photos(target.content_filter) { continue }
         let one = scan_limited(target.path, MAX_SCAN_FILES, MAX_SCAN_DIRS)
         report.skipped_dirs += one.skipped_dirs
         report.truncated = report.truncated || one.truncated
@@ -259,5 +264,24 @@ test "all-target plan honors pause and enabled settings and overlaps only once" 
         assert scan_targets(s).files == ["/photos/a.png", "/photos/lower/b.png"]
         s.paused = true
         assert scan_targets(s).files.is_empty()
+    }
+}
+
+// The copied selector is retained; the video half has no implemented transfer.
+test "mixed copied targets prepare only photos while video-only is skipped" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mixed")?
+        std.sys.Fs.make_dir_all("/video")?
+        std.sys.Fs.write("/mixed/a.jpg",b"photo")?
+        std.sys.Fs.write("/mixed/b.mp4",b"video")?
+        std.sys.Fs.write("/video/c.jpg",b"photo")?
+        let s=Settings {}
+        assert add_target(mut s,"/mixed")
+        assert add_target(mut s,"/video")
+        s.targets[0].content_filter="photosandvideo"
+        s.targets[1].content_filter="videos"
+        assert valid_state(s)
+        assert scan_targets(s).files==["/mixed/a.jpg"]
+        assert s.targets[0].content_filter=="photosandvideo"
     }
 }

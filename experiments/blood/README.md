@@ -62,7 +62,7 @@ is verified here.
 | --- | --- |
 | Multiple backup targets | Add/remove/enable, persistent local settings |
 | Folder selection | Native file-picker abstraction; manual path fallback |
-| Recursive scan | Read-only extension policy, sorted results, bounded retained paths, explicit incomplete scan |
+| Recursive scan | Read-only photo extension policy (also photo portion of mixed targets), sorted results, bounded retained paths, explicit incomplete scan |
 | Manual/all-target scan and pause | Implemented; enabled targets respected, overlapping paths listed once |
 | One-time selection | Durable local plan; append distinct paths, explicit clear, never claims an upload |
 | Dedup and conflict policy | Settings saved; no remote dedup or conflict processing |
