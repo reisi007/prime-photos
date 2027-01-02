@@ -185,10 +185,10 @@ fn draw_backups(s: State, mut v: ui.View<Msg>) {
                 if is_missing(s, target.path) { v.text("missing", tr(s, "Ordner nicht gefunden", "Folder not found"), ui.StyleId.none()) }
                 v.row("row", ui.Box { gap: 6.0 }) { mut v =>
                     if s.writable && s.edit_index.is_none() {
-                        if target.content_filter == "photos" && !is_missing(s, target.path) {
+                        if prime_scan.target_includes_photos(target.content_filter) && !is_missing(s, target.path) {
                             v.button("enabled", if target.enabled { tr(s, "Aktiviert", "Enabled") } else { tr(s, "Deaktiviert", "Disabled") }, .ToggleEnabled(i))
                         }
-                        if target.content_filter == "photos" { v.button("edit", tr(s, "Optionen", "Options"), .Edit(i)) }
+                        if prime_scan.target_includes_photos(target.content_filter) { v.button("edit", tr(s, "Optionen", "Options"), .Edit(i)) }
                         v.button("remove", tr(s, "Entfernen", "Remove"), .Remove(i))
                     }
                     if prime_scan.target_includes_photos(target.content_filter) && target.enabled && !s.settings.paused && !is_missing(s, target.path) { v.button("scan", tr(s, "Jetzt scannen", "Scan now"), .Scan(i)) }
@@ -434,7 +434,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
             else { s.status = tr(s, "Ungültiger oder bereits vorhandener Ordner", "Invalid or duplicate folder") }
         }
         .Remove(i) => { if s.edit_index.is_none() { let candidate = s.settings.clone(); if prime_scan.remove_target(mut candidate, i) { commit(mut s, candidate) } } }
-        .ToggleEnabled(i) => { if s.edit_index.is_none() && i < s.settings.targets.len() && s.settings.targets[i].content_filter == "photos" && source_available(s.settings.targets[i].path) { let candidate = s.settings.clone(); if prime_scan.toggle_target(mut candidate, i) { commit(mut s, candidate) } } }
+        .ToggleEnabled(i) => { if s.edit_index.is_none() && i < s.settings.targets.len() && prime_scan.target_includes_photos(s.settings.targets[i].content_filter) && source_available(s.settings.targets[i].path) { let candidate = s.settings.clone(); if prime_scan.toggle_target(mut candidate, i) { commit(mut s, candidate) } } }
         .Reveal(i) => {
             if i < s.settings.targets.len() {
                 let path = s.settings.targets[i].path.clone()
@@ -451,7 +451,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         }
         .RefreshSources => refresh_sources(mut s)
         .Edit(i) => {
-            if s.writable && i < s.settings.targets.len() && s.settings.targets[i].content_filter == "photos" {
+            if s.writable && i < s.settings.targets.len() && prime_scan.target_includes_photos(s.settings.targets[i].content_filter) {
                 s.edit_index = .Some(i)
                 s.edit_dedup = s.settings.targets[i].dedup
                 s.edit_conflict = s.settings.targets[i].conflict
@@ -463,7 +463,7 @@ fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.
         .SaveEdit => {
             if s.writable {
                 if s.edit_index is .Some(i) {
-                    if i < s.settings.targets.len() {
+                    if i < s.settings.targets.len() && prime_scan.target_includes_photos(s.settings.targets[i].content_filter) {
                         if !source_available(s.settings.targets[i].path) {
                             refresh_sources(mut s)
                             s.status = tr(s, "Lokaler Pfad nicht verfügbar", "Local path unavailable")

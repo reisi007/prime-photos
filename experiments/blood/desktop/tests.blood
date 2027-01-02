@@ -578,3 +578,31 @@ test "manual preparation uses copied defaults and target policy override" {
         assert j.items[1].dedup && j.items[1].policy==.Replace && j.items[1].status==.Pending
     }
 }
+
+// A mixed target can be disabled or edited without changing its copied filter.
+test "mixed target options persist and video-only controls still refuse updates" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/mixed")?
+        std.sys.Fs.make_dir_all("/video")?
+        let settings=prime_scan.Settings {}
+        assert prime_scan.add_target(mut settings,"/mixed")
+        assert prime_scan.add_target(mut settings,"/video")
+        settings.targets[0].content_filter="photosandvideo"
+        settings.targets[1].content_filter="videos"
+        assert prime_scan.save_state("/state.json",settings).is_ok()
+        let s=initial("/state.json")
+        let cmds=ui.Cmds.new<Msg>()
+        update(mut s,.ToggleEnabled(0),mut cmds)
+        update(mut s,.Edit(0),mut cmds)
+        update(mut s,.EditDedup,mut cmds)
+        update(mut s,.EditConflict,mut cmds)
+        update(mut s,.SaveEdit,mut cmds)
+        let current=initial("/state.json")
+        assert !current.settings.targets[0].enabled && !current.settings.targets[0].dedup && current.settings.targets[0].conflict==.Ask
+        assert current.settings.targets[0].content_filter=="photosandvideo"
+        update(mut s,.ToggleEnabled(1),mut cmds)
+        update(mut s,.Edit(1),mut cmds)
+        assert s.edit_index.is_none() && s.settings.targets[1].enabled
+        assert initial("/state.json").settings.targets[1].content_filter=="videos"
+    }
+}

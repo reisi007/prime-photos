@@ -18,7 +18,7 @@ graphics/system libraries may themselves contain native code.
 | Existing dedup history | Can be preserved on an explicit consistent SQLite copy; local identity/planning and database operations tested; no confirmed remote-upload outcomes manufactured |
 | One-time selection and restart | Native picker/typed path/explicit clipboard file paths (macOS and Windows API; unsupported Linux), persistent ordered SQLite selection, explicit clear, prior JSON adoption; manual local preparation journal survives restart |
 | Folder watches and pause | Explicit local watch/preparation, Linux watcher/native tests; no uploaded bytes |
-| Photos vs video/mixed targets | Photo planning for photo and mixed targets (photo portion only); copied video-only targets and video files remain unsupported, original settings unchanged; mixed-target enable/options remain unavailable, explicit removal is unchanged |
+| Photos vs video/mixed targets | Photo planning for photo and mixed targets (photo portion only); copied video-only targets and video files remain unsupported, original settings unchanged; mixed-target enabled/dedup/conflict options can be changed without rewriting the content filter or unknown TOML fields; explicit removal is unchanged |
 | Existing language and appearance | German/English, light/dark; copied System setting preserved with dark fallback, no automatic OS theme observation |
 | Notifications | Explicit optional local-preparation notices; original upload preference retained, no claim of upload notifications |
 | Progress and conflicts | Local preparation counts/journal, copied default policies for standalone one-time files and configured target overrides; remote transfer-byte progress, conflict decisions, confirmed dedup and safe remote replacement not implemented |
@@ -57,7 +57,7 @@ References:
 
 ## Verified baseline
 
-Linux x86_64: frozen compiler check, zero lint findings, 65/65 native tests (including mixed-target photo-only scan and watch);
+Linux x86_64: frozen compiler check, zero lint findings, 67/67 native tests (including mixed-target photo-only scan, watch and copied option edits);
 actual local CLI and desktop binary builds, ordinary synthetic PNG scanner
 smoke, five SQLite cross-engine compatibility variants, explicit native
 desktop SQLite/TOML activation and rollback-boundary smoke. New explicit

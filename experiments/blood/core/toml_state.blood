@@ -57,7 +57,7 @@ fn changed_folder_text(raw:str,old:Vec<Target>,next:Vec<Target>)->Result<str,Sta
             let b=next[i]
             if a.path!=b.path || a.content_filter!=b.content_filter { return .Err(.Invalid) }
             if a==b { continue }
-            if a.content_filter!="photos" { return .Err(.Invalid) }
+            if !target_includes_photos(a.content_filter) { return .Err(.Invalid) }
             let edited:Option<str> = try prime_toml_fixture.edit_folder_known(output,i,if a.enabled!=b.enabled { .Some(b.enabled) } else { .None },if a.dedup!=b.dedup { .Some(b.dedup) } else { .None },if a.conflict!=b.conflict { .Some(policy_text(b.conflict)) } else { .None })
             let .Some(text)=move edited else { return .Err(.Invalid) }
             output=move text
@@ -226,5 +226,30 @@ test "TOML theme and explicit local preparation notices preserve original prefer
         assert reopened.config_raw.contains("notifications = true # upload setting")
         assert reopened.config_raw.contains("future = 'keep'")
         assert reopened.config_raw.contains("# original")
+    }
+}
+
+// An existing mixed selection retains its exact content-filter and unknown fields.
+test "mixed copied target permits known option edits but cannot change its media filter" {
+    provide { std.sys.MemFs } {
+        let c="paused = false\nfuture = 'keep'\n"
+        let f="[[folders]]\npath = '/synthetic/mixed'\nenabled = true # exact\ndedup = true\nconflict_resolution = 'replace'\ncontent_filter = 'photosandvideo'\nfuture_target = 'preserve' # exact\n"
+        std.sys.Fs.write("/config.toml",std.bytes.of_str(c))?
+        std.sys.Fs.write("/folders.toml",std.bytes.of_str(f))?
+        let .Ok(before)=move load_owned_toml("/config.toml","/folders.toml") else {assert false;return}
+        let edited=before.settings.clone()
+        edited.targets[0].enabled=false
+        edited.targets[0].dedup=false
+        edited.targets[0].conflict=.Ask
+        assert save_owned_toml("/config.toml","/folders.toml",before.settings,edited).is_ok()
+        let expected=f.replace("enabled = true # exact","enabled = false # exact").replace("dedup = true","dedup = false").replace("conflict_resolution = 'replace'","conflict_resolution = \"ask\"")
+        assert std.sys.Fs.read_text("/folders.toml")?==expected
+        assert std.sys.Fs.read_text("/config.toml")?==c
+        let .Ok(reloaded)=move load_owned_toml("/config.toml","/folders.toml") else {assert false;return}
+        assert reloaded.settings.targets[0].content_filter=="photosandvideo"
+        let invalid=reloaded.settings.clone()
+        invalid.targets[0].content_filter="photos"
+        assert save_owned_toml("/config.toml","/folders.toml",reloaded.settings,invalid).is_err()
+        assert std.sys.Fs.read_text("/folders.toml")?==expected
     }
 }
